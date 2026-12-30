@@ -2,6 +2,8 @@ package store
 
 import (
 	"database/sql"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,13 +13,22 @@ import (
 
 // 表の形を変える更新と、DEPLOYMENT.md の「更新で戻せないとき」の手順を確かめる。
 func TestMigrationAndManualRollback(t *testing.T) {
-	first, err := embedded.ReadFile("migrations/0001_init.sql")
+	// 今あるマイグレーションを「古い版」とし、次の番号を1つ足したものを「新しい版」とする。
+	names, err := fs.Glob(embedded, "migrations/*.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
-	old := fstest.MapFS{"migrations/0001_init.sql": {Data: first}}
-	updated := fstest.MapFS{"migrations/0001_init.sql": {Data: first},
-		"migrations/0002_note.sql": {Data: []byte("ALTER TABLE users ADD COLUMN note TEXT NOT NULL DEFAULT ''")}}
+	old, updated, rewritten := fstest.MapFS{}, fstest.MapFS{}, fstest.MapFS{}
+	for _, n := range names {
+		b, err := embedded.ReadFile(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		old[n], updated[n] = &fstest.MapFile{Data: b}, &fstest.MapFile{Data: b}
+		rewritten[n] = &fstest.MapFile{Data: append([]byte("-- 書き換え\n"), b...)}
+	}
+	next := fmt.Sprintf("%04d", len(names)+1)
+	updated["migrations/"+next+"_note.sql"] = &fstest.MapFile{Data: []byte("ALTER TABLE users ADD COLUMN note TEXT NOT NULL DEFAULT ''")}
 	defer func() { migrationFS = embedded }()
 	path := filepath.Join(t.TempDir(), "database", "papers.db")
 	open := func(p string) *Store {
@@ -41,7 +52,7 @@ func TestMigrationAndManualRollback(t *testing.T) {
 	migrationFS = updated
 	open(path).Close()
 	open(path).Close() // 二度目は何もしない
-	before, _ := filepath.Glob(path + ".before-0002-*")
+	before, _ := filepath.Glob(path + ".before-" + next + "-*")
 	if len(before) != 1 {
 		t.Fatalf("変更前のコピー: %v", before)
 	}
@@ -64,7 +75,7 @@ func TestMigrationAndManualRollback(t *testing.T) {
 		t.Errorf("戻したDBの利用者: %+v %v", u, err)
 	}
 
-	migrationFS = fstest.MapFS{"migrations/0001_init.sql": {Data: append([]byte("-- 書き換え\n"), first...)}}
+	migrationFS = rewritten
 	if _, err := Open(t.Context(), back); err == nil {
 		t.Error("適用済みのマイグレーションの書き換えに気付かない")
 	}

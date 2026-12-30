@@ -963,6 +963,113 @@ func TestDisabledColleagueDoesNotBlockEditing(t *testing.T) {
 	want(t, "新しく加えることはできない", c.upload("/submit", form("x", "access", "gone"), nil), 422, "gone")
 }
 
+func TestDeleteUser(t *testing.T) {
+	t.Parallel()
+	s, p := webmailSite(t)
+	s.cfg.Auth.Webmail.AutoApprove = false
+	s.user("root", "admin")
+	gone, _ := s.user("gone", "admin"), s.user("author", "member")
+	boss, c, author := s.login("root"), s.login("gone"), s.login("author")
+	pdf := devdata.PDF("x", "", 0)
+	page := fmt.Sprintf("/admin/users/%d/delete", gone.ID)
+
+	alone := c.submit(form("1人で書いた文書"), pdf)
+	shared := form("2人で書いた文書")
+	shared["author_username"] = []string{"gone", "author"}
+	joint := c.submit(shared, pdf)
+	secret := author.submit(form("限定の文書", "visibility", "restricted", "access", "gone"), pdf)
+	want(t, "限定の文書を読める", c.get(secret), 200)
+	own := c.upload("/submit", form("自分だけの下書き"), pdf).h.Get("Location")
+	shared.Set("title", "2人の下書き")
+	together := c.upload("/submit", shared, pdf).h.Get("Location")
+	want(t, "改訂の下書き", c.post(alone+"/revise", nil), 303)
+	draftFiles := func() (n int) {
+		s.lib.Files.Walk(func(name string) error {
+			if strings.HasPrefix(name, "drafts/") {
+				n++
+			}
+			return nil
+		})
+		return n
+	}
+	if n := draftFiles(); n != 2 {
+		t.Fatalf("下書きのPDFが%d件", n)
+	}
+
+	want(t, "一般の人の削除", author.post(page, nil), 404)
+	want(t, "自分の削除", c.post(page, nil), 400, "自分自身は削除できません")
+	want(t, "確認の画面", boss.get(page), 200, "下書き（2件）", "公開済みの文書（2件）", fmt.Sprintf("gone#%d", gone.ID))
+	want(t, "一覧", boss.get("/admin/users"), 200, page)
+	want(t, "削除", boss.post(page, nil), 303)
+	want(t, "2度目の削除", boss.post(page, nil), 404)
+	want(t, "削除した人を有効に戻す", boss.post(strings.TrimSuffix(page, "/delete"), url.Values{"role": {"admin"}, "state": {"active"}}), 404)
+
+	want(t, "開いていた画面", c.get("/"), 303)
+	want(t, "ログイン", s.browser().post("/login", url.Values{"username": {"gone"}, "password": {testPassword}}), 401)
+	want(t, "番号の付いた名前でのログイン", s.browser().post("/login", url.Values{"username": {fmt.Sprintf("gone#%d", gone.ID)}, "password": {testPassword}}), 401)
+	if r := boss.get("/admin/users"); strings.Contains(r.body, "gone") {
+		t.Error("一覧に残っている")
+	}
+	want(t, "監査ログ", boss.get("/admin/audit?target=gone"), 200, "利用者の削除")
+	want(t, "公開済みの文書", author.get(alone), 200, "1人で書いた文書", "goneさん")
+	want(t, "PDF", author.get(strings.Replace(alone, "/abs/", "/pdf/", 1)), 200)
+
+	want(t, "自分だけの下書き", boss.get(own), 404)
+	want(t, "共著者の下書き", author.get(together), 200, "2人の下書き")
+	if n := draftFiles(); n != 1 {
+		t.Errorf("下書きのPDFが%d件残った", n)
+	}
+	edit := author.get(together + "/edit")
+	if strings.Contains(edit.body, "gone") {
+		t.Error("下書きの著者欄に、削除した人のユーザー名が残った")
+	}
+	shared["author_username"] = []string{"", "author"}
+	shared.Set("rev", revPattern.FindStringSubmatch(edit.body)[1])
+	want(t, "共著者の下書きの保存", author.upload(together+"/edit", shared, nil), 303)
+	want(t, "共著者の下書きの公開", author.get(author.publish(together)), 200, "2人の下書き")
+	want(t, "共著者による改訂", author.post(joint+"/revise", nil), 303)
+	want(t, "管理者による改訂", boss.post(alone+"/revise", nil), 303)
+	if r := author.get(secret + "/access"); r.status != 200 || strings.Contains(r.body, "gone") {
+		t.Errorf("読める人の一覧: %d", r.status)
+	}
+
+	want(t, "同じユーザー名の追加", boss.post("/admin/users", url.Values{"username": {"gone"}, "display_name": {"別の人"}}), 200, "仮パスワード")
+	reused, err := s.lib.DB.UserByName(t.Context(), "gone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.modify(reused, func(x *store.User) { x.MustChange = false })
+	want(t, "前の人の文書は引き継がない", s.login("gone").post(alone+"/revise", nil), 403)
+	want(t, "前の人の限定の文書も読めない", s.login("gone").get(secret), 404)
+
+	// 共有メールの人は、削除した後にログインすると新しい利用者になる。
+	taro := func() *store.User {
+		b := s.browser()
+		b.get(b.webmailCallback(p, "/", "u1", "taro@example.com", "s1"))
+		u, err := s.lib.DB.UserByExternalID(t.Context(), "webmail:u1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	first := taro()
+	want(t, "共有メールの人の確認の画面", boss.get(fmt.Sprintf("/admin/users/%d/delete", first.ID)), 200, "承認待ちになります")
+	want(t, "共有メールの人の削除", boss.post(fmt.Sprintf("/admin/users/%d/delete", first.ID), nil), 303)
+	if again := taro(); again.ID == first.ID || again.Username != "taro" || again.State != "pending" {
+		t.Errorf("入り直した人: %+v", again)
+	}
+
+	// 最後の管理者は、どの経路でも削除できない。
+	root, err := s.lib.DB.UserByName(t.Context(), "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.lib.DeleteUser(t.Context(), root, root.ID, ""); err == nil {
+		t.Error("最後の管理者を削除した")
+	}
+	want(t, "断られた後も使える", boss.get("/admin/users"), 200)
+}
+
 func TestHiddenCitationCountIsForEditorsOnly(t *testing.T) {
 	t.Parallel()
 	s := newSite(t)

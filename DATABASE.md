@@ -6,7 +6,7 @@ SQLiteのファイル1つ（`/var/lib/irta/database/papers.db`）に、PDF以外
 
 | 表 | 内容 |
 |---|---|
-| `users` | 利用者。共有メールの利用者は `external_id` に `webmail:<ID>` を持ち、パスワードは持たない |
+| `users` | 利用者。共有メールの利用者は `external_id` に `webmail:<ID>` を持ち、パスワードは持たない。削除した利用者も行は残り、`deleted_at` に日時が入る |
 | `sessions` | ログイン中の端末。Cookieの値は保存せず、SHA-256だけを持つ。共有メールからのログインは、共有メール側のログインのID（`sso_sid`）も持つ |
 | `papers` | 文書。永続ID、投稿者、公開範囲、取り下げの記録 |
 | `paper_access` | 限定公開の文書や下書きを、投稿者と著者のほかに読める人 |

@@ -294,8 +294,8 @@ func authorsOf(ctx context.Context, q querier, versionIDs []int64) (map[int64][]
 	for i, id := range versionIDs {
 		args[i] = id
 	}
-	rows, err := q.QueryContext(ctx, `SELECT a.version_id, a.name, a.affiliation, coalesce(a.user_id, 0), coalesce(u.username, '')
-		FROM version_authors a LEFT JOIN users u ON u.id = a.user_id
+	rows, err := q.QueryContext(ctx, `SELECT a.version_id, a.name, a.affiliation, coalesce(u.id, 0), coalesce(u.username, '')
+		FROM version_authors a LEFT JOIN users u ON u.id = a.user_id AND u.deleted_at IS NULL
 		WHERE a.version_id IN (`+placeholders(len(args))+`) ORDER BY a.version_id, a.position`, args...)
 	if err != nil {
 		return nil, err

@@ -44,12 +44,16 @@ func scanUser(r scanner, extra ...any) (*User, error) {
 	return &u, nil
 }
 
-func (s *Store) UserByID(ctx context.Context, id int64) (*User, error) {
-	return scanUser(s.r.QueryRowContext(ctx, "SELECT "+userCols+" FROM users u WHERE u.id = ?", id))
+// 利用者を1人読む関数はどれも、削除した利用者を ErrNotFound にする。
+
+func UserTx(ctx context.Context, q querier, id int64) (*User, error) {
+	return scanUser(q.QueryRowContext(ctx, "SELECT "+userCols+" FROM users u WHERE u.deleted_at IS NULL AND u.id = ?", id))
 }
 
+func (s *Store) UserByID(ctx context.Context, id int64) (*User, error) { return UserTx(ctx, s.r, id) }
+
 func (s *Store) UserByName(ctx context.Context, name string) (*User, error) {
-	return scanUser(s.r.QueryRowContext(ctx, "SELECT "+userCols+" FROM users u WHERE u.username = ?", name))
+	return scanUser(s.r.QueryRowContext(ctx, "SELECT "+userCols+" FROM users u WHERE u.deleted_at IS NULL AND u.username = ?", name))
 }
 
 func (s *Store) UserByExternalID(ctx context.Context, id string) (*User, error) {
@@ -57,9 +61,9 @@ func (s *Store) UserByExternalID(ctx context.Context, id string) (*User, error) 
 }
 
 func (s *Store) Users(ctx context.Context, onlyActive bool) ([]*User, error) {
-	q := "SELECT " + userCols + " FROM users u"
+	q := "SELECT " + userCols + " FROM users u WHERE u.deleted_at IS NULL"
 	if onlyActive {
-		q += " WHERE u.state = 'active'"
+		q += " AND u.state = 'active'"
 	}
 	rows, err := s.r.QueryContext(ctx, q+" ORDER BY u.state = 'pending' DESC, u.username")
 	if err != nil {
@@ -97,7 +101,7 @@ func CreateUser(ctx context.Context, tx *sql.Tx, u *User) error {
 // トランザクションなので、同時に行われた権限の変更を、古い値で上書きすることがない。
 // 有効な管理者がいなくなる変更は拒否する。
 func ModifyUser(ctx context.Context, tx *sql.Tx, id int64, change func(*User) error) error {
-	u, err := scanUser(tx.QueryRowContext(ctx, "SELECT "+userCols+" FROM users u WHERE u.id = ?", id))
+	u, err := UserTx(ctx, tx, id)
 	if err != nil {
 		return err
 	}
@@ -121,6 +125,65 @@ func ModifyUser(ctx context.Context, tx *sql.Tx, id int64, change func(*User) er
 		return errors.New("有効な管理者が1人もいなくなるため、変更できません")
 	}
 	return nil
+}
+
+// onlyEditorOf は、利用者 ? のほかに編集できる人がいない下書きを選ぶ条件。編集できる人の範囲は draftEditable と同じ。
+const onlyEditorOf = ` FROM versions v JOIN papers p ON p.id = v.paper_id WHERE v.version_no IS NULL AND NOT EXISTS (
+	SELECT 1 FROM users u WHERE u.deleted_at IS NULL AND u.id <> ? AND (u.id IN (p.owner_id, v.submitter_id)
+		OR EXISTS (SELECT 1 FROM version_authors a WHERE a.version_id IN (v.id, p.latest_version_id) AND a.user_id = u.id)))`
+
+// Belongings は、利用者を削除すると残る公開済みの文書と、消える下書きの数を返す。
+func (s *Store) Belongings(ctx context.Context, id int64) (papers, drafts int, err error) {
+	err = s.r.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM papers WHERE public_id IS NOT NULL AND owner_id = ?), (SELECT count(*)"+onlyEditorOf+")", id, id).Scan(&papers, &drafts)
+	return papers, drafts, err
+}
+
+// DeleteUser は利用者を削除し、消した下書きのPDFの場所を返す。ファイルは、確定した後に呼び出し側が消す。
+//
+// 行は残し、ログインに使う情報を消す。ユーザー名には番号を付け、同じ名前をまた使えるようにする。
+// 「#」はユーザー名に使えない文字なので、番号を付けた名前がほかの利用者と重なることはない。
+func DeleteUser(ctx context.Context, tx *sql.Tx, id int64) (files []string, err error) {
+	// 有効な管理者が残るかどうかの確認を、ModifyUser に任せる。
+	if err := ModifyUser(ctx, tx, id, func(u *User) error {
+		u.Role, u.State, u.PasswordHash, u.MustChange, u.Affiliation = "member", "disabled", "", false, ""
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT v.id, p.id, coalesce(p.public_id, ''), v.file_path"+onlyEditorOf, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var drafts []*Draft
+	for rows.Next() {
+		d := &Draft{Paper: &Paper{}, Version: &Version{}}
+		if err := rows.Scan(&d.Version.ID, &d.Paper.ID, &d.Paper.PublicID, &d.Version.File.Path); err != nil {
+			return nil, err
+		}
+		drafts = append(drafts, d)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, d := range drafts {
+		if err := DeleteDraft(ctx, tx, d); err != nil {
+			return nil, err
+		}
+		if d.Version.File.Path != "" {
+			files = append(files, d.Version.File.Path)
+		}
+	}
+	for _, q := range []string{
+		"DELETE FROM sessions WHERE user_id = ?",
+		"DELETE FROM paper_access WHERE user_id = ?",
+		"UPDATE users SET username = username || '#' || id, external_id = NULL, deleted_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?",
+	} {
+		if _, err := tx.ExecContext(ctx, q, id); err != nil {
+			return nil, err
+		}
+	}
+	return files, nil
 }
 
 type Session struct {

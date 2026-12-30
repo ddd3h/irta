@@ -163,6 +163,42 @@ func (s *Server) adminResetPassword(w http.ResponseWriter, r *http.Request, u *s
 	return s.renderUsers(w, r, u, http.StatusOK, "", t.Username, pw)
 }
 
+// deletableUser は削除の対象を返す。自分は削除できない。
+func (s *Server) deletableUser(r *http.Request, u *store.User) (*store.User, error) {
+	t, err := s.targetUser(r)
+	if err == nil && t.ID == u.ID {
+		err = badRequest("自分自身は削除できません。ほかの管理者に頼んでください。")
+	}
+	return t, err
+}
+
+func (s *Server) adminDeleteUserPage(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	t, err := s.deletableUser(r, u)
+	if err != nil {
+		return err
+	}
+	papers, drafts, err := s.db.Belongings(r.Context(), t.ID)
+	if err != nil {
+		return err
+	}
+	s.render(w, r, u, http.StatusOK, "admin_user_delete", "利用者の削除", map[string]any{
+		"T": t, "Papers": papers, "Drafts": drafts, "AutoApprove": s.cfg.Auth.Webmail.AutoApprove,
+	})
+	return nil
+}
+
+func (s *Server) adminDeleteUser(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	t, err := s.deletableUser(r, u)
+	if err != nil {
+		return err
+	}
+	if err := s.lib.DeleteUser(r.Context(), u, t.ID, s.clientIP(r)); err != nil {
+		return err
+	}
+	http.Redirect(w, r, "/admin/users?done=user-gone", http.StatusSeeOther)
+	return nil
+}
+
 var slugPattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
 var termTitles = map[string]string{"categories": "文書カテゴリの管理", "fields": "研究分野・技術分野の管理"}

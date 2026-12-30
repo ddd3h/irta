@@ -155,6 +155,7 @@ Cloudflareの接続元の一覧は `deploy/cloudflare-ips.txt` に入ってい�
 ログアウト通知の送り先は、同じサーバーの中のアドレスにします。Cloudflareや `IRTA_ALLOWED_NETWORKS` の影響を受けずに届くためです。共有メールを別のサーバーへ移したら、`https://irta.example.com/auth/webmail/logout` に変えます。
 
 `IRTA_WEBMAIL_AUTO_APPROVE` が `false` なら、初めてログインした人は承認待ちになります。管理画面の「利用者」で有効にしてください。
+同じ画面で、停止と削除もできます。削除すると何が消えるかは、確認の画面に出ます。
 
 共有メールでログインした人を管理者にするには、一度ログインしてもらってから、管理画面か次のコマンドで変えます。
 

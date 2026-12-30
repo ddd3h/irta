@@ -5,7 +5,7 @@
 <table class="rows"><thead><tr><th>ユーザー名</th><th>表示名・所属</th><th>ログイン方法</th><th>最終ログイン</th><th>役割と状態</th><th></th></tr></thead><tbody>
 {{range .Data.Users}}<tr><td class="docid">{{.Username}}</td><td>{{.DisplayName}}{{with .Affiliation}} <span class="muted">{{.}}</span>{{end}}</td><td>{{if .ExternalID}}共有メール{{else}}専用パスワード{{end}}</td><td>{{datetime .LastLoginAt}}</td>
 <td><form method="post" action="/admin/users/{{.ID}}" class="inline"><select name="role" aria-label="役割"><option value="member">一般</option><option value="admin"{{if eq .Role "admin"}} selected{{end}}>管理者</option></select><select name="state" aria-label="状態"><option value="active"{{if eq .State "active"}} selected{{end}}>有効</option>{{if eq .State "pending"}}<option value="pending" selected>承認待ち</option>{{end}}<option value="disabled"{{if eq .State "disabled"}} selected{{end}}>停止</option></select><button class="button">保存</button></form></td>
-<td>{{if .PasswordHash}}<form method="post" action="/admin/users/{{.ID}}/password" data-confirm="{{.Username}} の仮パスワードを発行しますか？今のパスワードは使えなくなります。"><button class="linklike">仮パスワード発行</button></form>{{end}}</td></tr>{{end}}
+<td>{{if .PasswordHash}}<form method="post" action="/admin/users/{{.ID}}/password" data-confirm="{{.Username}} の仮パスワードを発行しますか？今のパスワードは使えなくなります。"><button class="linklike">仮パスワード発行</button></form>{{end}}{{if ne .ID $.User.ID}} <a href="/admin/users/{{.ID}}/delete">削除</a>{{end}}</td></tr>{{end}}
 </tbody></table>
 {{if .Data.Local}}
 <h2>専用パスワードの利用者を追加</h2>

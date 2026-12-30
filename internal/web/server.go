@@ -147,6 +147,8 @@ func (s *Server) Handler() (http.Handler, error) {
 	admin("POST /admin/users", s.adminAddUser)
 	admin("POST /admin/users/{id}", s.adminSaveUser)
 	admin("POST /admin/users/{id}/password", s.adminResetPassword)
+	admin("GET /admin/users/{id}/delete", s.adminDeleteUserPage)
+	admin("POST /admin/users/{id}/delete", s.adminDeleteUser)
 	admin("GET /admin/terms/{kind}", s.adminTerms)
 	admin("POST /admin/terms/{kind}", s.adminSaveTerm)
 	admin("GET /admin/audit", s.adminAudit)
@@ -419,6 +421,7 @@ var doneMessages = map[string]string{
 	"withdrawn":   "取り下げました。",
 	"reinstated":  "公開に戻しました。",
 	"deleted":     "下書きを削除しました。",
+	"user-gone":   "利用者を削除しました。",
 	"password":    "パスワードを変更しました。ほかの端末はログアウトしました。",
 	"others":      "ほかの端末をログアウトしました。",
 	"must-change": "仮のパスワードです。続けるには、新しいパスワードを設定してください。",

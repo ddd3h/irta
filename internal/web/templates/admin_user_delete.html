@@ -1,0 +1,22 @@
+{{define "content"}}
+<section class="narrow">
+<h1>利用者の削除</h1>
+<p><span class="docid">{{.Data.T.Username}}</span> {{.Data.T.DisplayName}}{{with .Data.T.Affiliation}} <span class="muted">{{.}}</span>{{end}}</p>
+<p>削除すると、元に戻せません。一時的に使えなくするだけなら、削除せずに、利用者の一覧で状態を「停止」にしてください。</p>
+<h2>消えるもの</h2>
+<ul>
+  <li>ログインの情報。開いている画面もすぐに使えなくなります</li>
+  <li>関係者限定の文書を読む許可</li>
+  <li>この人しか編集できない下書き（{{.Data.Drafts}}件）とそのPDF</li>
+</ul>
+<h2>残るもの</h2>
+<ul>
+  <li>この人が投稿した公開済みの文書（{{.Data.Papers}}件）。投稿者と著者の名前も残ります。改訂と取り下げは、ほかの著者か管理者ができます</li>
+  <li>監査ログ。ユーザー名は {{.Data.T.Username}}#{{.Data.T.ID}} と表示されます</li>
+</ul>
+{{if .Data.T.ExternalID}}<p class="notice">この人は共有メールでログインしています。もう一度ログインすると、新しい利用者として{{if .Data.AutoApprove}}登録され、すぐに使えます{{else}}登録され、承認待ちになります{{end}}。入れないようにするには、共有メールの「管理 › 社内アプリ」で、irtaを利用できる人から外してください。</p>{{end}}
+<form method="post" action="/admin/users/{{.Data.T.ID}}/delete" class="stack">
+  <div class="form-end"><button class="button danger">削除する</button> <a href="/admin/users">やめる</a></div>
+</form>
+</section>
+{{end}}

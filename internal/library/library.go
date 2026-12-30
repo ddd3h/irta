@@ -215,6 +215,27 @@ func (l *Library) Discard(ctx context.Context, u *store.User, versionID int64, i
 	return err
 }
 
+// DeleteUser は利用者を削除する。その人しか編集できない下書きも消える。公開済みの文書と監査ログは残る。
+func (l *Library) DeleteUser(ctx context.Context, admin *store.User, id int64, ip string) error {
+	var files []string
+	if err := l.DB.Write(ctx, func(tx *sql.Tx) error {
+		u, err := store.UserTx(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if files, err = store.DeleteUser(ctx, tx, id); err != nil {
+			return err
+		}
+		return store.Audit(ctx, tx, admin.ID, "user.delete", u.Username, fmt.Sprintf("これより前の記録は %s#%d と表示", u.Username, id), ip)
+	}); err != nil {
+		return err
+	}
+	for _, f := range files {
+		l.discard(f)
+	}
+	return nil
+}
+
 // Publish は下書きを公開する。
 //
 //  1. 書き込みトランザクションの中で番号を決める
