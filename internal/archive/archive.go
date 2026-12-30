@@ -2,7 +2,7 @@
 //
 // バックアップ先の構成:
 //
-//	files/documents/...            公開済みのPDFと控え（書き換わらないので、増えた分だけを写す）
+//	files/documents/...            公開済みのPDFと控え（書き換わらないので、増えた分だけをコピーする）
 //	files/drafts/...               下書きのPDF
 //	snapshots/<日時>/papers.db     その時点のDB
 //	snapshots/<日時>/manifest.json そのDBに対応するファイルの一覧とSHA-256
@@ -44,7 +44,7 @@ type Manifest struct {
 	CreatedAt time.Time `json:"created_at"`
 	Database  Entry     `json:"database"`
 	Files     []Entry   `json:"files"`
-	// 写している間に差し替えや削除があった下書き。公開済みの文書がここに入ることはない。
+	// コピーしている間に差し替えや削除があった下書き。公開済みの文書がここに入ることはない。
 	SkippedDrafts []string `json:"skipped_drafts,omitempty"`
 }
 
@@ -58,13 +58,13 @@ type Result struct {
 	Checked  int
 	Removed  int
 	Skipped  int
-	SetAside []string // 記録と中身が違ったため、名前を変えて残した以前の写し
+	SetAside []string // 記録と中身が違ったため、名前を変えて残した以前のコピー
 }
 
-// Backup は稼働中のデータの整合が取れた写しを dest に作る。keep は残す世代数。
+// Backup は稼働中のデータの整合が取れたコピーを dest に作る。keep は残す世代数。
 //
-// 公開済みのファイルは全世代で1つの写しを共有するため、写しが壊れると全世代に響く。
-// そこで以前の写しも読み直してハッシュを確かめる。毎回すべてを読むと重いので、1週間で一巡する。
+// 公開済みのファイルは全世代で1つのコピーを共有するため、コピーが壊れると全世代に響く。
+// そこで以前のコピーも読み直してハッシュを確かめる。毎回すべてを読むと重いので、1週間で一巡する。
 // full なら、その回ですべて確かめる。
 func Backup(ctx context.Context, db *store.Store, fsys *files.Store, dest string, keep int, full bool) (*Result, error) {
 	dest, err := filepath.Abs(dest)
@@ -110,11 +110,11 @@ func Backup(ctx context.Context, db *store.Store, fsys *files.Store, dest string
 	}
 	defer os.RemoveAll(partial)
 
-	// 先にDBの写しを確定させ、そのDBが指すファイルを後から集める。
+	// 先にDBのコピーを確定させ、そのDBが指すファイルを後から集める。
 	// 公開済みのファイルは消えも変わりもしないので、必ず対応がそろう。
 	dbCopy := filepath.Join(partial, "papers.db")
 	if err := db.Snapshot(ctx, dbCopy); err != nil {
-		return nil, fmt.Errorf("DBの写しを作れません: %w", err)
+		return nil, fmt.Errorf("DBのコピーを作れません: %w", err)
 	}
 	snap, err := store.OpenReadOnly(dbCopy)
 	if err != nil {
@@ -211,8 +211,8 @@ type mirror struct {
 	last  map[string]string // 前回の一覧にあるファイルのSHA-256
 }
 
-// copyIn はデータディレクトリのファイルを写す。写しながらハッシュを確かめ、記録と違えば失敗にする。
-// 以前の写しの中身が違うときは、壊れたのか別の文書なのかを機械では決められないため、名前を変えて残す。
+// copyIn はデータディレクトリのファイルをコピーする。コピーながらハッシュを確かめ、記録と違えば失敗にする。
+// 以前のコピーの中身が違うときは、壊れたのか別の文書なのかを機械では決められないため、名前を変えて残す。
 func (m *mirror) copyIn(name string, size int64, sum string) (bool, error) {
 	dst := filepath.Join(m.root, filepath.FromSlash(name))
 	st, err := os.Stat(dst)
@@ -376,12 +376,12 @@ func prune(dest string, keep int) (int, error) {
 // Restored は復元の結果。
 type Restored struct {
 	Manifest *Manifest
-	Bad      []string    // 写しがない、または壊れていて戻せなかったファイル
-	LastSeq  map[int]int // 写しに残っている、年ごとの最後の通し番号
+	Bad      []string    // コピーがない、または壊れていて戻せなかったファイル
+	LastSeq  map[int]int // コピーに残っている、年ごとの最後の通し番号
 }
 
 // Restore はバックアップを空のディレクトリに戻し、全ファイルのハッシュを確かめる。
-// 一部の写しが壊れていても、残りとDBは戻し、戻せなかったものを Bad で知らせる。
+// 一部のコピーが壊れていても、残りとDBは戻し、戻せなかったものを Bad で知らせる。
 func Restore(ctx context.Context, src, name, dataDir string) (*Restored, error) {
 	if name == "" {
 		names, err := Snapshots(src)
@@ -438,7 +438,7 @@ func Restore(ctx context.Context, src, name, dataDir string) (*Restored, error) 
 	return res, advance(ctx, src, db, res)
 }
 
-// advance は、戻したDBの採番を、写しに残っている最後の番号より先へ進める。
+// advance は、戻したDBの採番を、コピーに残っている最後の番号より先へ進める。
 // 古い世代を戻すと採番も巻き戻り、その後に発行したIDをもう一度発行してしまうため。
 func advance(ctx context.Context, src, dbPath string, res *Restored) error {
 	res.LastSeq = map[int]int{}

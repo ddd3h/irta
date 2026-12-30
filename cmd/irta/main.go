@@ -352,7 +352,7 @@ func backup(ctx context.Context, args []string) error {
 	fs, cfgPath := flags("backup")
 	to := fs.String("to", "", "バックアップ先のディレクトリ（必須）")
 	keep := fs.Int("keep", 30, "残す世代数")
-	full := fs.Bool("full", false, "以前の写しも、今回ですべて読み直して確かめる（省略すると1週間で一巡）")
+	full := fs.Bool("full", false, "以前のコピーも、今回ですべて読み直して確かめる（省略すると1週間で一巡）")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -368,12 +368,12 @@ func backup(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("バックアップ %s を作りました（ファイル %d件、うち新しく写したPDF %d件、読み直して確かめた以前の写し %d件、消した古い世代 %d件）\n", r.Snapshot, r.Files, r.Copied, r.Checked, r.Removed)
+	fmt.Printf("バックアップ %s を作りました（ファイル %d件、うち新しくコピーしたPDF %d件、読み直して確かめた以前のコピー %d件、消した古い世代 %d件）\n", r.Snapshot, r.Files, r.Copied, r.Checked, r.Removed)
 	for _, p := range r.SetAside {
-		fmt.Printf("注意: 以前の写しの中身が記録と違ったため、名前を変えて残し、写し直しました: %s\n", p)
+		fmt.Printf("注意: 以前のコピーの中身が記録と違ったため、名前を変えて残し、コピーし直しました: %s\n", p)
 	}
 	if r.Skipped > 0 {
-		fmt.Printf("写している間に差し替えられた下書き: %d件\n", r.Skipped)
+		fmt.Printf("コピーしている間に差し替えられた下書き: %d件\n", r.Skipped)
 	}
 	return nil
 }
@@ -405,7 +405,7 @@ func restore(ctx context.Context, args []string) error {
 		for _, p := range res.Bad {
 			fmt.Println("戻せなかったファイル:", p)
 		}
-		return fmt.Errorf("DBと、%d件中%d件のファイルを %s に戻しました。残りは写しがないか、壊れています", len(m.Files), len(m.Files)-len(res.Bad), *to)
+		return fmt.Errorf("DBと、%d件中%d件のファイルを %s に戻しました。残りはコピーがないか、壊れています", len(m.Files), len(m.Files)-len(res.Bad), *to)
 	}
 	fmt.Printf("%s 時点のバックアップを %s に戻しました（ファイル %d件、SHA-256は全件一致）\n", m.CreatedAt.Local().Format("2006-01-02 15:04:05"), *to, len(m.Files))
 	return nil

@@ -23,7 +23,9 @@ import (
 )
 
 //go:embed migrations/*.sql
-var migrationFS embed.FS
+var embedded embed.FS
+
+var migrationFS fs.ReadFileFS = embedded // テストだけが差し替える
 
 var (
 	ErrNotFound = errors.New("見つかりません")
@@ -184,10 +186,10 @@ func (s *Store) migrate(ctx context.Context) error {
 		return nil
 	}
 	if len(pending) < len(all) {
-		// 既存データがあるときは、変更前の写しをDBの隣に残す。
+		// 既存データがあるときは、変更前のコピーをDBの隣に残す。
 		snap := fmt.Sprintf("%s.before-%04d-%s", s.path, pending[0].version, time.Now().UTC().Format("20060102T150405Z"))
 		if err := s.Snapshot(ctx, snap); err != nil {
-			return fmt.Errorf("マイグレーション前の写しを作れません: %w", err)
+			return fmt.Errorf("マイグレーション前のコピーを作れません: %w", err)
 		}
 	}
 	for _, m := range pending {
@@ -206,7 +208,7 @@ func (s *Store) migrate(ctx context.Context) error {
 	return nil
 }
 
-// Snapshot は稼働中でも整合の取れたDBの写しを dst に作る。dst は存在してはならない。
+// Snapshot は稼働中でも整合の取れたDBのコピーを dst に作る。dst は存在してはならない。
 func (s *Store) Snapshot(ctx context.Context, dst string) error {
 	if _, err := os.Lstat(dst); err == nil {
 		return fmt.Errorf("%s はすでにあります", dst)
@@ -274,7 +276,7 @@ func nullID(id int64) any {
 	return id
 }
 
-// OpenReadOnly はバックアップの写しなど、書き込みのないDBを変更せずに開く。
+// OpenReadOnly はバックアップのコピーなど、書き込みのないDBを変更せずに開く。
 func OpenReadOnly(path string) (*Store, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
