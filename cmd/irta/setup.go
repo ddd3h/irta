@@ -34,7 +34,7 @@ func checkConfig(_ context.Context, args []string) error {
 	if c.Auth.Webmail.Enabled {
 		first = "管理者が承認するまで使えない"
 		if c.Auth.Webmail.AutoApprove {
-			first = "すぐに使える（共有メールに入れる人全員）"
+			first = "すぐに使える（使える人は、共有メールの「利用できる人」で決まる）"
 		}
 	}
 	networks := "なし（ログインだけで守る）"
@@ -53,8 +53,7 @@ func checkConfig(_ context.Context, args []string) error {
 	if c.Backup.Remote != "" {
 		remote = c.Backup.Remote
 	}
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	for _, row := range [][2]string{
+	rows := [][2]string{
 		{"IRTA_BASE_URL", c.Site.BaseURL},
 		{"ログイン方法", strings.Join(login, "、")},
 		{"共有メールで初めて入った人", first},
@@ -66,8 +65,19 @@ func checkConfig(_ context.Context, args []string) error {
 		{"PDFの上限", fmt.Sprintf("%dMB", c.Storage.MaxUploadMB)},
 		{"データ", c.Storage.DataDir},
 		{"バックアップ", fmt.Sprintf("%s（%d世代）", c.Backup.Dir, c.Backup.Keep)},
-	} {
-		fmt.Fprintf(w, "%s:\t%s\n", row[0], row[1])
+		{},
+		{"共有メールの「管理 › 社内アプリ」に登録する値", ""},
+		{"  アプリ名", c.Site.Name},
+		{"  戻り先URL", c.Site.BaseURL + config.WebmailCallbackPath},
+		// 同じサーバーの中で届くので、Cloudflareや接続元の制限の影響を受けない。
+		{"  ログアウト通知の送り先URL", "http://" + c.Server.Listen + config.WebmailLogoutPath + "（共有メールが同じサーバーで動いているとき）"},
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	for _, row := range rows {
+		if row[0] != "" {
+			row[0] += ":"
+		}
+		fmt.Fprintf(w, "%s\t%s\n", row[0], row[1])
 	}
 	return w.Flush()
 }

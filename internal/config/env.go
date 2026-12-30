@@ -121,7 +121,9 @@ func (c *Config) apply(env map[string]string) error {
 	number("IRTA_SESSION_MAX_HOURS", &c.Auth.SessionMaxHours)
 	str("IRTA_WEBMAIL_URL", &c.Auth.Webmail.URL)
 	boolean("IRTA_WEBMAIL_AUTO_APPROVE", &c.Auth.Webmail.AutoApprove)
-	str("IRTA_SSO_SECRET", &c.Auth.Webmail.Secret)
+	str("IRTA_WEBMAIL_CLIENT_ID", &c.Auth.Webmail.ClientID)
+	str("IRTA_WEBMAIL_CLIENT_SECRET", &c.Auth.Webmail.ClientSecret)
+	take("IRTA_SSO_SECRET") // v0.3.0までの項目。残っていても、更新のあとに起動できるようにする
 	c.Auth.Webmail.Enabled = c.Auth.Webmail.URL != ""
 
 	str("IRTA_MATTERMOST_WEBHOOK_URL", &c.Notify.Mattermost.WebhookURL)

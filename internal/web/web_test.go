@@ -31,6 +31,7 @@ import (
 	"github.com/ddd3h/irta/internal/devdata"
 	"github.com/ddd3h/irta/internal/files"
 	"github.com/ddd3h/irta/internal/library"
+	"github.com/ddd3h/irta/internal/oidctest"
 	"github.com/ddd3h/irta/internal/store"
 )
 
@@ -110,13 +111,14 @@ func (s *site) modify(u *store.User, f func(*store.User)) {
 
 // client はブラウザ1つ分。転送は自動で追わない。
 type client struct {
-	s *site
-	c *http.Client
+	s  *site
+	c  *http.Client
+	ip string // リバースプロキシが伝える接続元。空なら付けない
 }
 
 func (s *site) browser() *client {
 	jar, _ := cookiejar.New(nil)
-	return &client{s, &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	return &client{s: s, c: &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
 // login はログイン済みのブラウザを返す。bcryptの計算を省くため、セッションを直接作る。
@@ -145,6 +147,9 @@ type reply struct {
 
 func (c *client) do(req *http.Request) reply {
 	c.s.Helper()
+	if c.ip != "" {
+		req.Header.Set("X-Real-IP", c.ip)
+	}
 	res, err := c.c.Do(req)
 	if err != nil {
 		c.s.Fatal(err)
@@ -646,53 +651,112 @@ func TestCitationsAndAuthors(t *testing.T) {
 	want(t, "BibTeX", r, 200, "author      = {{山田 太郎} and {鈴木 花子}}", "number      = {"+id+"}")
 }
 
+func webmailSite(t *testing.T, tweak ...func(*config.Config)) (*site, *oidctest.Server) {
+	p := oidctest.New(t)
+	return newSite(t, append(tweak, func(c *config.Config) {
+		c.Auth.Webmail = config.WebmailAuth{Enabled: true, URL: p.URL, AutoApprove: true, ClientID: oidctest.ClientID, ClientSecret: oidctest.Secret}
+	})...), p
+}
+
+// webmailCallback は、共有メールで本人確認を終えたブラウザが戻ってくるURLを返す。
+func (c *client) webmailCallback(p *oidctest.Server, next, sub, email, sid string) string {
+	c.s.Helper()
+	r := c.get("/auth/webmail?next=" + url.QueryEscape(next))
+	if r.status != 303 {
+		c.s.Fatalf("開始: %d", r.status)
+	}
+	return config.WebmailCallbackPath + "?" + p.Approve(r.h.Get("Location"), oidctest.Claims{"sub": sub, "name": "山田 太郎", "email": email, "sid": sid,
+		"departments": []oidctest.Claims{{"id": "d1", "name": "研究部"}}}).Encode()
+}
+
 func TestWebmailLogin(t *testing.T) {
 	t.Parallel()
-	const secret = "0123456789abcdef0123456789abcdef"
-	var asked string
-	signer := auth.NewSSO(secret, "")
-	s := newSite(t, func(c *config.Config) {
-		c.Auth.Webmail = config.WebmailAuth{Enabled: true, URL: "http://localhost:1", AutoApprove: true, Secret: secret}
-	})
-	assertion := func(sub, email string) string {
-		now := time.Now()
-		return "/auth/webmail/callback?token=" + url.QueryEscape(signer.Sign(auth.Assertion{Issuer: "shared-webmail-app", Audience: s.cfg.Site.BaseURL, Nonce: asked,
-			Subject: sub, Name: "山田 太郎", Email: email, IssuedAt: now.Unix(), Expires: now.Add(time.Minute).Unix()}))
-	}
-	start := func(c *client, next string) {
-		r := c.get("/auth/webmail?next=" + url.QueryEscape(next))
-		u := mustURL(r.h.Get("Location"))
-		if r.status != 303 || u.Path != "/sso/irta" {
-			t.Fatalf("開始: %d %s", r.status, u)
-		}
-		asked = u.Query().Get("nonce")
-	}
+	s, p := webmailSite(t)
 	c := s.browser()
 	want(t, "ログイン画面", c.get("/login"), 200, "共有メールでログイン")
-	start(c, "/drafts")
-	callback := assertion("u1", "taro.yamada@example.com")
+	callback := c.webmailCallback(p, "/drafts", "u1", "taro.yamada@example.com", "s1")
 	want(t, "別のブラウザでは使えない", s.browser().get(callback), 401)
 	if r := c.get(callback); r.status != 303 || r.h.Get("Location") != "/drafts" {
 		t.Fatalf("戻り: %d %s %s", r.status, r.h.Get("Location"), excerptErrors(r.body))
 	}
-	want(t, "ログイン後", c.get("/account"), 200, "taro.yamada", "共有メールのアカウントで")
+	want(t, "ログイン後", c.get("/account"), 200, "taro.yamada", "共有メールのアカウントで", "研究部")
 	want(t, "パスワードはない", c.post("/account/password", url.Values{"current": {""}, "new": {"abcdefghijklm"}, "confirm": {"abcdefghijklm"}}), 404)
 	want(t, "専用パスワードでは入れない", s.browser().post("/login", url.Values{"username": {"taro.yamada"}, "password": {""}}), 401)
 	want(t, "同じ確認は2度使えない", c.get(callback), 401)
 
 	// 同じメールの名前でも、IDが違えば別の人として扱う。
 	d := s.browser()
-	start(d, "https://evil.example/")
-	if r := d.get(assertion("u2", "taro.yamada@other.example")); r.status != 303 || r.h.Get("Location") != "/" {
+	if r := d.get(d.webmailCallback(p, "https://evil.example/", "u2", "taro.yamada@other.example", "s2")); r.status != 303 || r.h.Get("Location") != "/" {
 		t.Errorf("別の人: %d %s", r.status, r.h.Get("Location"))
 	}
 	want(t, "別の人の名前", d.get("/account"), 200, "taro.yamada2")
 
 	s.cfg.Auth.Webmail.AutoApprove = false
 	e := s.browser()
-	start(e, "/")
-	want(t, "承認待ち", e.get(assertion("u3", "hanako@example.com")), 403, "管理者が承認すると")
+	want(t, "承認待ち", e.get(e.webmailCallback(p, "/", "u3", "hanako@example.com", "s3")), 403, "管理者が承認すると")
 	want(t, "承認待ちでは入れない", e.get("/"), 303)
+}
+
+func TestWebmailDown(t *testing.T) {
+	t.Parallel()
+	s := newSite(t, func(c *config.Config) {
+		c.Auth.Webmail = config.WebmailAuth{Enabled: true, URL: "http://127.0.0.1:1", ClientID: "x", ClientSecret: "x"}
+	})
+	want(t, "共有メールが止まっている", s.browser().get("/auth/webmail"), 503, "共有メールで本人確認ができませんでした", "irta専用のパスワードでログイン")
+}
+
+func TestWebmailLogout(t *testing.T) {
+	t.Parallel()
+	// 接続元を社内に限っていても、共有メールのサーバーからの通知は受ける。
+	s, p := webmailSite(t, func(c *config.Config) {
+		c.Server.AllowedNetworks = []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}
+	})
+	office := func(c *client) *client { c.ip = "203.0.113.5"; return c }
+	enter := func(sub, sid string) *client {
+		c := office(s.browser())
+		want(t, "ログイン", c.get(c.webmailCallback(p, "/", sub, sub+"@example.com", sid)), 303)
+		return c
+	}
+	notify := func(token string) int {
+		// Node.jsのfetchと同じく、OriginもSec-Fetch-Siteも付けない。
+		r, err := http.PostForm(s.ts.URL+config.WebmailLogoutPath, url.Values{"logout_token": {token}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+		return r.StatusCode
+	}
+	phone, laptop, other := enter("u1", "s1"), enter("u1", "s2"), enter("u2", "s3")
+	in := func(name string, c *client, yes bool) {
+		t.Helper()
+		if got := c.get("/").status == 200; got != yes {
+			t.Errorf("%s: ログイン中=%v", name, got)
+		}
+	}
+	for name, token := range map[string]string{"空": "", "別のアプリあて": p.Logout(oidctest.Claims{"sub": "u1", "aud": "x"})} {
+		if got := notify(token); got != 400 {
+			t.Errorf("%sの通知: %d", name, got)
+		}
+	}
+	in("偽の通知の後", phone, true)
+	if got := notify(p.Logout(oidctest.Claims{"sub": "u1", "sid": "s1"})); got != 204 {
+		t.Errorf("端末1台の通知: %d", got)
+	}
+	in("終わらせた端末", phone, false)
+	in("ほかの端末", laptop, true)
+	if got := notify(p.Logout(oidctest.Claims{"sub": "u2", "sid": "s2"})); got != 204 {
+		t.Errorf("人と端末が合わない通知: %d", got)
+	}
+	in("人と端末が合わない通知の後", laptop, true)
+	if got := notify(p.Logout(oidctest.Claims{"sub": "u1"})); got != 204 {
+		t.Errorf("全端末の通知: %d", got)
+	}
+	in("全端末の通知の後", laptop, false)
+	in("別の人", other, true)
+	if got := notify(p.Logout(oidctest.Claims{"sub": "nobody"})); got != 204 {
+		t.Errorf("irtaを使っていない人の通知: %d", got)
+	}
+	want(t, "GETでは受けない", other.get(config.WebmailLogoutPath), 404)
 }
 
 func TestLogsHoldNoSecrets(t *testing.T) {
@@ -704,7 +768,7 @@ func TestLogsHoldNoSecrets(t *testing.T) {
 	s.user("yamada", "member")
 	c := s.login("yamada")
 	c.get("/search?q=himitsu-keyword")
-	c.get("/auth/webmail/callback?token=himitsu-token")
+	c.get("/auth/webmail/callback?code=himitsu-code&state=himitsu-state&error=himitsu-error")
 	time.Sleep(20 * time.Millisecond)
 	if out := buf.String(); strings.Contains(out, "himitsu") || strings.Contains(out, testPassword) || !strings.Contains(out, "path=/search") {
 		t.Errorf("ログ: %s", out)

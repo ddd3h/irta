@@ -61,10 +61,17 @@ type Auth struct {
 type WebmailAuth struct {
 	Enabled     bool
 	URL         string
+	ClientID    string
 	AutoApprove bool
 
-	Secret string
+	ClientSecret string
 }
+
+// 共有メールの「管理 › 社内アプリ」に登録するURLのパス。
+const (
+	WebmailCallbackPath = "/auth/webmail/callback"
+	WebmailLogoutPath   = "/auth/webmail/logout"
+)
 
 type Notify struct {
 	Mattermost MattermostNotify
@@ -163,8 +170,11 @@ func (c *Config) Validate() error {
 		if u, err := url.Parse(wm.URL); err != nil || u.Host == "" || (u.Scheme != "https" && !isLoopbackHost(u.Hostname())) {
 			fail("IRTA_WEBMAIL_URL には https のURLが必要です")
 		}
-		if len(wm.Secret) < 32 {
-			fail("共有メールでのログインには IRTA_SSO_SECRET に32文字以上の鍵が必要です")
+		if wm.ClientID == "" || wm.ClientSecret == "" {
+			fail("共有メールでのログインには IRTA_WEBMAIL_CLIENT_ID と IRTA_WEBMAIL_CLIENT_SECRET が必要です（共有メールの「管理 › 社内アプリ」で発行します）")
+		}
+		if c.Auth.SessionMaxHours > 30*24 {
+			fail("IRTA_SESSION_MAX_HOURS は 720（30日）以下にしてください（それより長いと、共有メールからログアウトの通知が届きません）")
 		}
 	}
 	if !c.Auth.LocalLogin && !wm.Enabled {

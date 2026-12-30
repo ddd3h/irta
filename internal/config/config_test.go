@@ -21,7 +21,7 @@ func load(t *testing.T, body string) (*Config, error) {
 func TestLoad(t *testing.T) {
 	t.Setenv("IRTA_NAME", "環境変数の値") // プロセスの環境変数は使わない
 	c, err := load(t, "# コメント\n\nIRTA_BASE_URL=https://irta.example.com/\r\nIRTA_ORGANIZATION=\"Example Inc.\"\nIRTA_TITLE=社内 アーカイブ\nIRTA_LISTEN=\n"+
-		"IRTA_WEBMAIL_URL=https://mail.example.com/\nIRTA_SSO_SECRET="+strings.Repeat("a", 32)+"\nIRTA_MATTERMOST_WEBHOOK_URL=https://chat.example.com/hooks/x?a=1&b=2\nIRTA_BACKUP_KEEP=7\n")
+		"IRTA_WEBMAIL_URL=https://mail.example.com/\nIRTA_WEBMAIL_CLIENT_ID=app_1\nIRTA_WEBMAIL_CLIENT_SECRET=x\nIRTA_SSO_SECRET=old\nIRTA_MATTERMOST_WEBHOOK_URL=https://chat.example.com/hooks/x?a=1&b=2\nIRTA_BACKUP_KEEP=7\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,13 +66,14 @@ func TestReject(t *testing.T) {
 		"外から見える待ち受け":   base + "IRTA_LISTEN=0.0.0.0:8090\n",
 		"知らない項目":       base + "IRTA_LISTEN_ADDR=" + secret + "\n",
 		"二重の項目":        base + "IRTA_NAME=a\nIRTA_NAME=" + secret + "\n",
-		"値の後ろのコメント":    base + "IRTA_SSO_SECRET=" + secret + " # 共有鍵\n",
-		"引用符とコメント":     base + "IRTA_SSO_SECRET=\"" + secret + "\" # 共有鍵\n",
-		"閉じない引用符":      base + "IRTA_SSO_SECRET=\"" + secret + "\n",
-		"円記号":          base + "IRTA_SSO_SECRET=" + secret + "\\n\n",
-		"export付き":     base + "export IRTA_SSO_SECRET=" + secret + "\n",
+		"値の後ろのコメント":    base + "IRTA_WEBMAIL_CLIENT_SECRET=" + secret + " # 秘密鍵\n",
+		"引用符とコメント":     base + "IRTA_WEBMAIL_CLIENT_SECRET=\"" + secret + "\" # 秘密鍵\n",
+		"閉じない引用符":      base + "IRTA_WEBMAIL_CLIENT_SECRET=\"" + secret + "\n",
+		"円記号":          base + "IRTA_WEBMAIL_CLIENT_SECRET=" + secret + "\\n\n",
+		"export付き":     base + "export IRTA_WEBMAIL_CLIENT_SECRET=" + secret + "\n",
 		"名前のない行":       base + secret + "\n",
-		"短い共有鍵":        base + "IRTA_WEBMAIL_URL=https://mail.example.com\nIRTA_SSO_SECRET=" + secret + "\n",
+		"client_idなし":  base + "IRTA_WEBMAIL_URL=https://mail.example.com\nIRTA_WEBMAIL_CLIENT_SECRET=" + secret + "\n",
+		"通知より長いログイン":   base + "IRTA_WEBMAIL_URL=https://mail.example.com\nIRTA_WEBMAIL_CLIENT_ID=a\nIRTA_WEBMAIL_CLIENT_SECRET=" + secret + "\nIRTA_SESSION_MAX_HOURS=721\n",
 		"ログイン方法なし":     base + "IRTA_LOCAL_LOGIN=false\n",
 		"httpsでない通知先":  base + "IRTA_MATTERMOST_WEBHOOK_URL=ftp://hooks.invalid/" + secret + "\n",
 		"真偽値の書き間違い":    base + "IRTA_WEBMAIL_AUTO_APPROVE=yes\n",

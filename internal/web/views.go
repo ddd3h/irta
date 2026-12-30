@@ -128,7 +128,7 @@ var statusLabels = map[string]string{
 }
 
 var auditLabels = map[string]string{
-	"login": "ログイン", "login.fail": "ログイン失敗", "logout": "ログアウト", "paper.publish": "公開", "paper.withdraw": "取り下げ",
+	"login": "ログイン", "login.fail": "ログイン失敗", "logout": "ログアウト", "logout.webmail": "共有メールからの強制ログアウト", "paper.publish": "公開", "paper.withdraw": "取り下げ",
 	"paper.reinstate": "公開へ戻す", "paper.status": "状態の変更", "paper.access": "公開範囲の変更", "pdf.view": "PDFの閲覧（限定公開・取り下げ）",
 	"draft.delete": "下書きの削除", "user.create": "利用者の追加", "user.update": "利用者の変更", "user.password": "パスワードの変更",
 	"user.reset": "仮パスワードの発行", "term.save": "分類の変更",

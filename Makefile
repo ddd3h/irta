@@ -11,7 +11,6 @@ build: ## 本体を bin/irta に作る
 
 test: ## 自動テスト
 	$(GO) test ./...
-	node --test integrations/shared-webmail-app/irta-sso.test.mjs
 
 race: ## 競合の検出を付けた自動テスト（gccが必要）
 	$(GO) test -race ./...

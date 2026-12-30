@@ -130,6 +130,7 @@ type Session struct {
 	LastSeenAt time.Time
 	IP         string
 	UserAgent  string
+	SSOID      string // 共有メール側でのログインのID。専用パスワードのログインでは空
 }
 
 // CreateSession はセッションを作り、ついでに期限の切れたものを片付ける。
@@ -140,8 +141,8 @@ func (s *Store) CreateSession(ctx context.Context, ss Session, idle, max time.Du
 			FormatTime(now.Add(-idle)), FormatTime(now.Add(-max))); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO sessions (token_hash, user_id, created_at, last_seen_at, ip, user_agent)
-			VALUES (?, ?, ?, ?, ?, ?)`, ss.TokenHash, ss.UserID, FormatTime(now), FormatTime(now), ss.IP, ss.UserAgent); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO sessions (token_hash, user_id, created_at, last_seen_at, ip, user_agent, sso_sid)
+			VALUES (?, ?, ?, ?, ?, ?, ?)`, ss.TokenHash, ss.UserID, FormatTime(now), FormatTime(now), ss.IP, ss.UserAgent, ss.SSOID); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, "UPDATE users SET last_login_at = ? WHERE id = ?", FormatTime(now), ss.UserID)
@@ -176,6 +177,28 @@ func (s *Store) DeleteSession(ctx context.Context, tokenHash string) error {
 func DeleteUserSessions(ctx context.Context, tx *sql.Tx, userID int64, except string) error {
 	_, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?", userID, except)
 	return err
+}
+
+// EndSSOSessions は、共有メールで終わらせたログインに対応するセッションを消す。sid が空なら、その人のすべてを消す。
+func (s *Store) EndSSOSessions(ctx context.Context, externalID, sid, ip string) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
+		var id int64
+		err := tx.QueryRowContext(ctx, "SELECT id FROM users WHERE external_id = ?", externalID).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil // irtaをまだ使っていない人
+		}
+		if err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE user_id = ? AND (? = '' OR sso_sid = ?)", id, sid, sid)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return err
+		}
+		return Audit(ctx, tx, id, "logout.webmail", "", "", ip)
+	})
 }
 
 type AuditEntry struct {

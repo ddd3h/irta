@@ -37,7 +37,7 @@ make dev      # 見本の文書を入れて http://localhost:18090 で起動す�
 
 | コマンド | すること |
 |---|---|
-| `make test` | 自動テスト（共有メール用の連携コードのテストにはNode.jsが必要） |
+| `make test` | 自動テスト |
 | `make race` | 並行処理の競合を検出しながらテストする |
 | `make lint` | 書式と静的検査 |
 | `make check-env` | 本番用に書いた `.env` を確かめる |

@@ -33,7 +33,7 @@ type Server struct {
 	cfg     *config.Config
 	lib     *library.Library
 	db      *store.Store
-	sso     *auth.SSO
+	sso     *auth.OIDC
 	limiter *auth.Limiter
 	views   *views
 	uploads chan struct{}
@@ -51,7 +51,8 @@ func New(cfg *config.Config, lib *library.Library, version string) (*Server, err
 		Notified: func() {},
 	}
 	if cfg.Auth.Webmail.Enabled {
-		s.sso = auth.NewSSO(cfg.Auth.Webmail.Secret, cfg.Site.BaseURL)
+		w := cfg.Auth.Webmail
+		s.sso = auth.NewOIDC(w.URL, w.ClientID, w.ClientSecret, cfg.Site.BaseURL+config.WebmailCallbackPath)
 	}
 	if f := cfg.Site.LogoFile; f != "" {
 		b, err := os.ReadFile(f)
@@ -94,7 +95,8 @@ func (s *Server) Handler() (http.Handler, error) {
 	public("GET /login", s.loginPage)
 	public("POST /login", s.login)
 	public("GET /auth/webmail", s.webmailStart)
-	public("GET /auth/webmail/callback", s.webmailCallback)
+	public("GET "+config.WebmailCallbackPath, s.webmailCallback)
+	public("POST "+config.WebmailLogoutPath, s.webmailLogout)
 
 	user := func(pattern string, h userHandler) { mux.HandleFunc(pattern, s.withUser(h)) }
 	user("POST /logout", s.logout)
@@ -157,10 +159,11 @@ func (s *Server) Handler() (http.Handler, error) {
 
 // requireBrowserOrigin は、送信元を示すヘッダーがまったくない更新要求を拒否する。
 // 標準の CrossOriginProtection は、ヘッダーがなければブラウザ以外とみなして通すため、その隙間を埋める。
+// 共有メールのサーバーが送るログアウトの通知だけは、署名で送信元を確かめるので対象にしない。
 func requireBrowserOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		safe := r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions
-		if !safe && r.Header.Get("Sec-Fetch-Site") == "" && r.Header.Get("Origin") == "" {
+		if !safe && r.URL.Path != config.WebmailLogoutPath && r.Header.Get("Sec-Fetch-Site") == "" && r.Header.Get("Origin") == "" {
 			http.Error(w, "送信元を確認できない要求は受け付けません", http.StatusForbidden)
 			return
 		}
@@ -241,8 +244,8 @@ func (s *Server) outer(next http.Handler) http.Handler {
 			slog.Info("request", "method", r.Method, "path", r.URL.Path, "status", sw.status, "bytes", sw.bytes,
 				"ms", time.Since(start).Milliseconds(), "user", uid, "ip", s.clientIP(r))
 		}()
-		// 動作確認は同じサーバーの中から行うので、接続元の制限の対象にしない。
-		if r.URL.Path != "/healthz" && !s.cfg.Server.Allows(s.clientIP(r)) {
+		// 動作確認と、共有メールからのログアウトの通知は、サーバーが送るものなので接続元の制限の対象にしない。
+		if r.URL.Path != "/healthz" && r.URL.Path != config.WebmailLogoutPath && !s.cfg.Server.Allows(s.clientIP(r)) {
 			http.Error(sw, "このネットワークからは利用できません。社内のネットワークかVPNから接続してください。", http.StatusForbidden)
 			return
 		}

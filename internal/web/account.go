@@ -80,17 +80,17 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
 	}
 	s.limiter.Refund(attempt...)
 	s.limiter.Reset(attempt[0].Key)
-	return s.startSession(w, r, u, "password", next)
+	return s.startSession(w, r, u, "password", "", next)
 }
 
-func (s *Server) startSession(w http.ResponseWriter, r *http.Request, u *store.User, method, next string) error {
+func (s *Server) startSession(w http.ResponseWriter, r *http.Request, u *store.User, method, ssoID, next string) error {
 	ctx, ip := r.Context(), s.clientIP(r)
 	token := auth.NewToken()
 	ua := r.UserAgent()
 	if len(ua) > 200 {
 		ua = strings.ToValidUTF8(ua[:200], "")
 	}
-	if err := s.db.CreateSession(ctx, store.Session{TokenHash: auth.HashToken(token), UserID: u.ID, CreatedAt: time.Now(), IP: ip, UserAgent: ua},
+	if err := s.db.CreateSession(ctx, store.Session{TokenHash: auth.HashToken(token), UserID: u.ID, CreatedAt: time.Now(), IP: ip, UserAgent: ua, SSOID: ssoID},
 		s.sessionIdle(), s.sessionMax()); err != nil {
 		return err
 	}
@@ -114,17 +114,20 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request, u *store.User) e
 	return nil
 }
 
-// webmailStart は共有メールアプリへ本人確認を頼みに行く。使い捨ての値をこのブラウザのCookieに控え、
-// 戻ってきた署名の中の値と突き合わせる。
+// webmailStart は共有メールへ本人確認を頼みに行く。使い捨ての値をこのブラウザのCookieに控え、戻ってきたときに突き合わせる。
 func (s *Server) webmailStart(w http.ResponseWriter, r *http.Request) error {
 	if s.sso == nil {
 		return store.ErrNotFound
 	}
-	nonce := auth.NewToken()
 	next := safeNext(r.URL.Query().Get("next"))
-	http.SetCookie(w, &http.Cookie{Name: ssoCookie, Value: nonce + "." + url.QueryEscape(next), Path: "/auth/webmail", HttpOnly: true,
-		Secure: s.cfg.SecureCookies(), SameSite: http.SameSiteLaxMode, MaxAge: 900})
-	http.Redirect(w, r, s.cfg.Auth.Webmail.URL+"/sso/irta?nonce="+url.QueryEscape(nonce), http.StatusSeeOther)
+	to, f, err := s.sso.Begin(r.Context())
+	if err != nil {
+		s.webmailFailed(w, r, next, err)
+		return nil
+	}
+	http.SetCookie(w, &http.Cookie{Name: ssoCookie, Value: strings.Join([]string{f.State, f.Nonce, f.Verifier, url.QueryEscape(next)}, "."), Path: "/auth/webmail",
+		HttpOnly: true, Secure: s.cfg.SecureCookies(), SameSite: http.SameSiteLaxMode, MaxAge: 900})
+	http.Redirect(w, r, to, http.StatusSeeOther)
 	return nil
 }
 
@@ -133,27 +136,27 @@ func (s *Server) webmailCallback(w http.ResponseWriter, r *http.Request) error {
 		return store.ErrNotFound
 	}
 	http.SetCookie(w, &http.Cookie{Name: ssoCookie, Path: "/auth/webmail", HttpOnly: true, Secure: s.cfg.SecureCookies(), SameSite: http.SameSiteLaxMode, MaxAge: -1})
-	next, nonce := "/", ""
+	next, f := "/", auth.Flow{}
 	if c, err := r.Cookie(ssoCookie); err == nil {
-		n, rest, _ := strings.Cut(c.Value, ".")
-		nonce = n
-		if dec, err := url.QueryUnescape(rest); err == nil {
-			next = safeNext(dec)
+		if v := strings.SplitN(c.Value, ".", 4); len(v) == 4 {
+			f = auth.Flow{State: v[0], Nonce: v[1], Verifier: v[2]}
+			if dec, err := url.QueryUnescape(v[3]); err == nil {
+				next = safeNext(dec)
+			}
 		}
 	}
-	a, err := s.sso.Verify(r.URL.Query().Get("token"), nonce)
+	id, err := s.sso.Finish(r.Context(), r.URL.Query(), f)
 	if err != nil {
-		slog.Warn("共有メールからの本人確認を受け付けませんでした", "ip", s.clientIP(r))
-		s.renderLogin(w, r, http.StatusUnauthorized, next, "", "共有メールからの本人確認を受け付けられませんでした。もう一度ログインしてください。")
+		s.webmailFailed(w, r, next, err)
 		return nil
 	}
-	u, err := s.webmailUser(r.Context(), a, s.clientIP(r))
+	u, err := s.webmailUser(r.Context(), id, s.clientIP(r))
 	if err != nil {
 		return err
 	}
 	switch u.State {
 	case "active":
-		return s.startSession(w, r, u, "webmail", next)
+		return s.startSession(w, r, u, "webmail", id.SessionID, next)
 	case "pending":
 		s.renderLogin(w, r, http.StatusForbidden, next, "", "利用の申請を受け付けました。管理者が承認すると使えるようになります。")
 	default:
@@ -162,19 +165,58 @@ func (s *Server) webmailCallback(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// webmailFailed は、やり直せば直る失敗と、管理者が直す必要のある失敗を分けて知らせる。
+func (s *Server) webmailFailed(w http.ResponseWriter, r *http.Request, next string, err error) {
+	slog.Warn("共有メールでのログインに失敗しました", "err", err, "ip", s.clientIP(r))
+	if errors.Is(err, auth.ErrIdentity) {
+		s.renderLogin(w, r, http.StatusUnauthorized, next, "", "共有メールからの本人確認を受け付けられませんでした。もう一度ログインしてください。")
+		return
+	}
+	s.renderLogin(w, r, http.StatusServiceUnavailable, next, "", "共有メールで本人確認ができませんでした。時間をおいて試し、続くときは管理者に連絡してください。")
+}
+
+// webmailLogout は、共有メールで強制的に終わらせたログイン（アカウントのロック、パスワードの変更など）の通知を受け、
+// irtaのログインも終わらせる。200番台を返さなければ、共有メールが時間をおいて送り直す。
+func (s *Server) webmailLogout(w http.ResponseWriter, r *http.Request) error {
+	if s.sso == nil {
+		return store.ErrNotFound
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
+	sub, sid, err := s.sso.VerifyLogout(r.Context(), r.PostFormValue("logout_token"))
+	if err != nil {
+		slog.Warn("共有メールからのログアウトの通知を受け付けませんでした", "err", err, "ip", s.clientIP(r))
+		status := http.StatusServiceUnavailable
+		if errors.Is(err, auth.ErrIdentity) {
+			status = http.StatusBadRequest
+		}
+		w.WriteHeader(status)
+		return nil
+	}
+	if err := s.db.EndSSOSessions(r.Context(), webmailID(sub), sid, s.clientIP(r)); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func webmailID(sub string) string { return "webmail:" + sub }
+
 // webmailUser は共有メールの利用者に対応するirtaの利用者を返す。初めての人なら作る。
 // 対応は共有メール側の変わらないIDだけで決め、名前やメールアドレスの一致では結び付けない。
-func (s *Server) webmailUser(ctx context.Context, a *auth.Assertion, ip string) (*store.User, error) {
-	ext := "webmail:" + a.Subject
+func (s *Server) webmailUser(ctx context.Context, id *auth.Identity, ip string) (*store.User, error) {
+	ext := webmailID(id.Subject)
 	u, err := s.db.UserByExternalID(ctx, ext)
 	if !errors.Is(err, store.ErrNotFound) {
 		return u, err
 	}
-	u = &store.User{DisplayName: textnorm.Line(a.Name), Role: "member", State: "pending", ExternalID: ext}
+	u = &store.User{DisplayName: textnorm.Line(id.Name), Affiliation: textnorm.Line(strings.Join(id.Departments, "、")), Role: "member", State: "pending", ExternalID: ext}
+	if len([]rune(u.Affiliation)) > 200 {
+		u.Affiliation = "" // 所属の上限を超えるほど多いときは、本人に書いてもらう
+	}
 	if s.cfg.Auth.Webmail.AutoApprove {
 		u.State = "active"
 	}
-	base := usernameFrom(a.Email)
+	base := usernameFrom(id.Email)
 	if u.DisplayName == "" {
 		u.DisplayName = base
 	}

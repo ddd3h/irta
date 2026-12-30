@@ -9,7 +9,7 @@ User=irta
 Group=irta
 EnvironmentFile=/etc/irta/.env
 # バックアップとrsyncには要らない秘密の値を渡さない
-UnsetEnvironment=IRTA_SSO_SECRET IRTA_MATTERMOST_WEBHOOK_URL
+UnsetEnvironment=IRTA_SSO_SECRET IRTA_WEBMAIL_CLIENT_SECRET IRTA_MATTERMOST_WEBHOOK_URL
 ExecStart=/opt/irta/current/deploy/backup.sh
 TimeoutStartSec=2h
 

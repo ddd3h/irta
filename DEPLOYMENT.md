@@ -123,19 +123,36 @@ Cloudflareの接続元の一覧は `deploy/cloudflare-ips.txt` に入ってい�
 
 ### 6. 共有メールでログインできるようにする
 
-共有メールのアプリの変更と再起動が必要です。
+共有メールには、社内アプリのログインを受け持つ機能（OpenID Connect）があります。irtaを登録するだけで使えます。共有メールのコードの変更や再起動は要りません。
 
-1. 共有鍵を作る
+1. 登録する値を表示する
 
    ```sh
-   openssl rand -hex 32
+   sudo irta check-config
    ```
 
-2. `integrations/shared-webmail-app/src/` の2つのファイルを、共有メールのリポジトリの同じ場所に加える
-3. 共有メールの `.env` に、`IRTA_URL`（irtaのURL）と `IRTA_SSO_SECRET`（共有鍵）を書く
-4. 共有メールの手順でビルドし、配備する
-5. `/etc/irta/.env` の `IRTA_WEBMAIL_URL` に共有メールのURLを、`IRTA_SSO_SECRET` に同じ共有鍵を書く
-6. 「設定を変える」の手順で反映し、ログイン画面のボタンから入れることを確かめる
+2. 共有メールに管理者でログインし、「管理 › 社内アプリ」で「アプリを登録」を押す
+
+   | 項目 | 入れる値 |
+   |---|---|
+   | アプリ名 | `irta` |
+   | 戻り先URL | `https://irta.example.com/auth/webmail/callback` |
+   | ログアウト通知の送り先URL | `http://127.0.0.1:8090/auth/webmail/logout` |
+   | 利用できる人 | 全員、または使ってよい部署と人 |
+
+3. 表示された `client_id` と `client_secret` を、`/etc/irta/.env` に書く。`client_secret` は1回しか表示されない
+
+   ```sh
+   IRTA_WEBMAIL_URL=https://mail.example.com
+   IRTA_WEBMAIL_CLIENT_ID=（client_id）
+   IRTA_WEBMAIL_CLIENT_SECRET=（client_secret）
+   ```
+
+   `IRTA_WEBMAIL_URL` は、登録画面の「接続の設定」に出る issuer と同じ値にします。
+
+4. 「設定を変える」の手順で反映し、ログイン画面のボタンから入れることを確かめる
+
+ログアウト通知の送り先は、同じサーバーの中のアドレスにします。Cloudflareや `IRTA_ALLOWED_NETWORKS` の影響を受けずに届くためです。共有メールを別のサーバーへ移したら、`https://irta.example.com/auth/webmail/logout` に変えます。
 
 `IRTA_WEBMAIL_AUTO_APPROVE` が `false` なら、初めてログインした人は承認待ちになります。管理画面の「利用者」で有効にしてください。
 
@@ -236,7 +253,9 @@ irtaのログはjournaldに入り、サーバー全体の設定（`/etc/systemd/
 | 起動しない | `journalctl -u irta -n 20` を見る。設定の誤りは項目名つきで表示される |
 | 「持ち主と違う利用者で実行しています」 | `/opt/irta/current/irta` を直接呼ばず、`sudo irta …` と打つ |
 | 管理者がログインできない | `sudo irta user password ユーザー名` で仮パスワードを発行する |
-| 共有メールから戻ると401になる | 両方の共有鍵が同じか、サーバーの時計が合っているかを確かめる。画面を開いたまま時間がたったときは、ログインからやり直す |
+| 共有メールから戻ると「もう一度ログインしてください」と出る | 画面を開いたまま時間がたったときに出る。ログインからやり直す。続くときは、サーバーの時計が合っているかを確かめる |
+| 「共有メールで本人確認ができませんでした」と出る | `journalctl -u irta -n 20` を見る。`invalid_client` なら `client_secret` が違う。`issuer` とあれば `IRTA_WEBMAIL_URL` が違う |
+| 共有メールの画面に「アプリの設定が正しくありません」と出る | 共有メールに登録した戻り先URLを、`sudo irta check-config` の表示と同じにする |
 | PDFを送ると413になる | 「設定を変える」の手順で、nginxの設定を作り直す |
 | 「空き容量が足りない」と出る | ディスクの空きを増やす。限度は `IRTA_MIN_FREE_MB` で決まる |
 | すべての画面が、nginxの403になる | `IRTA_CLOUDFLARE=true` なのに、Cloudflareのプロキシが無効になっている。どちらかに合わせ、nginxの設定を作り直す |
