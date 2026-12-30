@@ -1,0 +1,13 @@
+{{define "content"}}
+<section class="narrow">
+<h1>公開範囲</h1>
+<p><span class="docid">{{.Data.P.PublicID}}</span> {{.Data.V.Title}}</p>
+{{template "errors" .Data.Errors}}
+<form method="post" action="/abs/{{.Data.P.PublicID}}/access" class="stack">
+  {{template "access-fields" dict "Visibility" .Data.Visibility "Access" .Data.Access}}
+  {{template "user-list" .Data.Users}}
+  <p class="muted">すべての版に適用します。社内全員から関係者限定へ変えても、すでに読まれた内容や、送信済みの通知は取り消せません。</p>
+  <div class="form-end"><button class="button primary">保存</button> <a href="/abs/{{.Data.P.PublicID}}">やめる</a></div>
+</form>
+</section>
+{{end}}

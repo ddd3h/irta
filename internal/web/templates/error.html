@@ -1,0 +1,1 @@
+{{define "content"}}<section class="narrow"><p class="error-code">{{.Data.Status}}</p><h1>{{if eq .Data.Status 404}}見つかりません{{else if eq .Data.Status 410}}取り下げられた文書です{{else}}処理できませんでした{{end}}</h1><p>{{.Data.Message}}</p><p><a href="/">トップページへ</a></p></section>{{end}}

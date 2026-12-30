@@ -1,0 +1,12 @@
+{{define "content"}}
+<section class="narrow">
+<h1>文書の取り下げ</h1>
+<p><span class="docid">{{.Data.P.PublicID}}</span> {{.Data.V.Title}}</p>
+<p>取り下げると、全部の版のPDFを読めなくします。文書ID・書誌情報・取り下げの理由は残ります。公開に戻せるのは管理者だけです。</p>
+{{with .Data.Error}}<p class="notice bad" role="alert">{{.}}</p>{{end}}
+<form method="post" action="/abs/{{.Data.P.PublicID}}/withdraw" class="stack">
+  <label><span class="label">取り下げの理由<span class="muted">（文書詳細ページと通知に出ます）</span></span><textarea name="reason" rows="5" maxlength="2000" required></textarea></label>
+  <div class="form-end"><button class="button danger">取り下げる</button> <a href="/abs/{{.Data.P.PublicID}}">やめる</a></div>
+</form>
+</section>
+{{end}}

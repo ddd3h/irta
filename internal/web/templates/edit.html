@@ -1,0 +1,49 @@
+{{define "content"}}
+{{$f := .Data.Form}}{{$d := .Data.Draft}}
+<h1>{{.Title}}</h1>
+{{template "errors" .Data.Errors}}
+{{if not $d}}<p class="lead">途中経過や短い報告でもかまいません。公開に必要なのは、タイトル・著者・カテゴリ・PDFの4つです。保存すると確認画面に進み、公開するまで社内には出ません。</p>{{end}}
+<form method="post" action="{{.Data.Action}}" enctype="multipart/form-data" class="edit" data-max-mb="{{.Data.MaxMB}}">
+  <input type="hidden" name="rev" value="{{$f.Rev}}">
+  <label><span class="label">タイトル <span class="need">必須</span></span><input name="title" value="{{$f.Title}}" maxlength="500" class="big"></label>
+
+  <fieldset><legend>著者 <span class="need">必須</span></legend>
+    <p class="muted">代理で投稿するときは、実際の著者を書いてください。ユーザー名を入れた著者は、この文書を編集できます。</p>
+    <div id="authors">{{range $f.Authors}}{{template "author-row" .}}{{end}}</div>
+    <button type="button" class="button" hx-get="/ui/author-row" hx-target="#authors" hx-swap="beforeend">著者を追加</button>
+    {{template "user-list" .Data.Users}}
+  </fieldset>
+
+  <label><span class="label">要旨</span><textarea name="abstract" rows="8" maxlength="20000">{{$f.Abstract}}</textarea></label>
+
+  <div class="pair">
+    <label><span class="label">文書カテゴリ <span class="need">必須</span></span><select name="category"><option value="0">選んでください</option>{{range .Data.Categories}}<option value="{{.ID}}"{{if eq .ID $f.Category}} selected{{end}}>{{.Name}}（{{.NameEn}}）</option>{{end}}</select></label>
+    <label><span class="label">使用言語</span><select name="lang"><option value="ja"{{if eq $f.Lang "ja"}} selected{{end}}>日本語</option><option value="en"{{if eq $f.Lang "en"}} selected{{end}}>英語</option><option value="other"{{if eq $f.Lang "other"}} selected{{end}}>その他</option></select></label>
+  </div>
+
+  <fieldset><legend>研究分野・技術分野</legend><div class="checks">{{range .Data.Fields}}<label><input type="checkbox" name="field" value="{{.ID}}"{{if index $f.FieldIDs .ID}} checked{{end}}> {{.Name}}</label>{{end}}</div></fieldset>
+
+  <label><span class="label">PDFファイル <span class="need">必須</span> <span class="muted">（{{.Data.MaxMB}}MBまで）</span></span><input type="file" name="pdf" accept="application/pdf,.pdf"></label>
+  {{if $d}}{{with $d.Version.File.Path}}<p class="muted file-now">保存済み: {{$d.Version.File.Name}}（{{size $d.Version.File.Size}}）。選び直すと差し替わります。</p>{{else}}{{if $d.Paper.PublicID}}<p class="muted file-now">PDFを変えない改訂なら、保存後の確認画面で前の版のPDFを引き継げます。</p>{{end}}{{end}}{{end}}
+
+  {{if $d}}{{if $d.Paper.PublicID}}<label><span class="label">改訂コメント<span class="muted">（何を変えたか。版の履歴に残ります）</span></span><textarea name="revision_note" rows="3" maxlength="2000">{{$f.RevisionNote}}</textarea></label>{{end}}{{end}}
+
+  <details{{if or $f.TitleEn $f.Tags $f.Citations $f.Related $f.References $f.Repos $f.DOI .Data.Hidden}} open{{end}}><summary>タグ・引用・リンク（任意）</summary>
+    <label><span class="label">キーワード・タグ<span class="muted">（読点かカンマで区切る）</span></span><input name="tags" value="{{$f.Tags}}" placeholder="キャッシュ、性能評価"></label>
+    <label><span class="label">英語タイトル</span><input name="title_en" value="{{$f.TitleEn}}" maxlength="500" lang="en"></label>
+    <div class="pair">
+      <label><span class="label">社内文書の引用<span class="muted">（1行に1つ。版の指定もできます）</span></span><textarea name="citations" rows="4" class="mono" placeholder="2026.00001v2">{{$f.Citations}}</textarea></label>
+      <label><span class="label">関連文書<span class="muted">（1行に1つ）</span></span><textarea name="related" rows="4" class="mono" placeholder="2026.00003">{{$f.Related}}</textarea></label>
+    </div>
+    {{if .Data.Hidden}}<p class="muted">ほかに、あなたに閲覧権限のない文書への参照が{{.Data.Hidden}}件あります。保存してもそのまま残ります。</p>{{end}}
+    <label><span class="label">外部の参考文献<span class="muted">（1行に1件。URLとDOIは自動でリンクになります）</span></span><textarea name="references" rows="5">{{$f.References}}</textarea></label>
+    <label><span class="label">関連GitリポジトリのURL<span class="muted">（1行に1つ）</span></span><textarea name="repos" rows="2" class="mono">{{$f.Repos}}</textarea></label>
+    <label><span class="label">DOI<span class="muted">（社外で公開済みの場合）</span></span><input name="doi" value="{{$f.DOI}}" class="mono" placeholder="10.1234/abcd"></label>
+  </details>
+
+  {{$new := true}}{{if $d}}{{if $d.Paper.PublicID}}{{$new = false}}{{end}}{{end}}
+  {{if $new}}<fieldset><legend>公開範囲</legend>{{template "access-fields" dict "Visibility" $f.Visibility "Access" $f.Access}}</fieldset>{{end}}
+
+  <div class="form-end"><button class="button primary">保存して確認へ</button> <a href="{{if $d}}/drafts/{{$d.Version.ID}}{{else}}/{{end}}">やめる</a> <span class="muted" data-progress></span></div>
+</form>
+{{end}}

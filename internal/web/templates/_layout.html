@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="htmx-config" content='{"allowEval":false,"includeIndicatorStyles":false,"historyCacheSize":0,"selfRequestsOnly":true}'>
+<title>{{if .Title}}{{.Title}} | {{end}}{{.Site.Name}}</title>
+<link rel="stylesheet" href="/static/style.css?v={{.Asset}}">
+<link rel="icon" href="/static/icon.svg?v={{.Asset}}" type="image/svg+xml">
+<script src="/static/htmx.min.js?v={{.Asset}}" defer></script>
+<script src="/static/app.js?v={{.Asset}}" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">本文へ移動</a>
+<header class="masthead">
+  <div class="wrap masthead-row">
+    <a class="brand" href="/">{{if .Site.LogoFile}}<img src="/logo" alt="{{.Site.Name}}">{{else}}<span class="wordmark">{{.Site.Name}}</span>{{end}}<span class="brand-sub">{{.Site.Title}}</span></a>
+    {{if .User}}
+    {{if ne .Path "/"}}<form class="quick" action="/search" role="search">
+      <label class="vh" for="quick-q">文書を検索</label>
+      <input id="quick-q" type="search" name="q" value="{{.Query}}" placeholder="題名・著者・要旨・文書ID" maxlength="200">
+      <button>検索</button>
+    </form>{{end}}
+    <a class="button primary" href="/submit">投稿する</a>
+    {{end}}
+  </div>
+</header>
+{{if .User}}
+<nav class="mainnav" aria-label="メニュー">
+  <div class="wrap mainnav-row">
+    <a href="/list/new"{{if eq .Path "/list/new"}} aria-current="page"{{end}}>新着</a>
+    <a href="/list/revised"{{if eq .Path "/list/revised"}} aria-current="page"{{end}}>改訂</a>
+    <a href="/browse/categories"{{if eq .Path "/browse/categories"}} aria-current="page"{{end}}>カテゴリ</a>
+    <a href="/browse/fields"{{if eq .Path "/browse/fields"}} aria-current="page"{{end}}>分野</a>
+    <a href="/browse/authors"{{if eq .Path "/browse/authors"}} aria-current="page"{{end}}>著者</a>
+    <a href="/browse/tags"{{if eq .Path "/browse/tags"}} aria-current="page"{{end}}>タグ</a>
+    <a href="/browse/years"{{if eq .Path "/browse/years"}} aria-current="page"{{end}}>年別</a>
+    <a href="/search"{{if eq .Path "/search"}} aria-current="page"{{end}}>詳細検索</a>
+    <span class="nav-user">
+      <a href="/drafts"{{if eq .Path "/drafts"}} aria-current="page"{{end}}>下書き</a>
+      {{if .User.IsAdmin}}<a href="/admin"{{if eq .Path "/admin"}} aria-current="page"{{end}}>管理</a>{{end}}
+      <a href="/account"{{if eq .Path "/account"}} aria-current="page"{{end}}>{{.User.DisplayName}}</a>
+      <form method="post" action="/logout"><button class="linklike">ログアウト</button></form>
+    </span>
+  </div>
+</nav>
+{{end}}
+<main id="main" class="wrap">
+{{if .Done}}<p class="notice ok" role="status">{{.Done}}</p>{{end}}
+{{template "content" .}}
+</main>
+<footer class="foot"><div class="wrap">{{with .Site.Organization}}{{.}} · {{end}}{{.Site.Name}} {{.Build}} · 社内限定。無断で社外へ共有しないでください。</div></footer>
+</body>
+</html>

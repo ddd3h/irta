@@ -1,0 +1,9 @@
+{{define "content"}}
+<h1>操作の記録</h1>
+<form class="inline" action="/admin/audit"><label><span class="label">対象（文書IDやユーザー名）</span><input name="target" value="{{.Data.Target}}"></label><button class="button">絞り込む</button></form>
+<p class="muted">{{.Data.Pager.Total}}件</p>
+<table class="rows"><thead><tr><th>日時</th><th>利用者</th><th>操作</th><th>対象</th><th>内容</th><th>接続元</th></tr></thead><tbody>
+{{range .Data.Entries}}<tr><td>{{datetime .At}}</td><td>{{.Username}}</td><td>{{actions .Action}}</td><td class="docid">{{.Target}}</td><td>{{.Detail}}</td><td>{{.IP}}</td></tr>{{end}}
+</tbody></table>
+{{template "pager" .Data.Pager}}
+{{end}}

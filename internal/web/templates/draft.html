@@ -1,0 +1,34 @@
+{{define "content"}}
+{{$d := .Data.D}}{{$v := .Data.V}}{{$p := .Data.P}}
+<div class="notice draft-bar">
+  <p><strong>下書きの確認</strong> {{if $p.PublicID}}公開すると <span class="docid">{{$p.PublicID}}</span> の新しい版になります。{{else}}公開すると文書IDが決まります。{{end}}公開後は書き換えられません。直すときは改訂版を作ります。</p>
+  {{if .Data.Missing}}<p>公開するには、次の項目が必要です: <strong>{{range $i, $m := .Data.Missing}}{{if $i}}、{{end}}{{$m}}{{end}}</strong></p>{{end}}
+  <div class="actions">
+  {{if $d.CanEdit}}
+    {{if not .Data.Missing}}<form method="post" action="/drafts/{{$v.ID}}/publish"><input type="hidden" name="rev" value="{{$v.Rev}}"><button class="button primary">{{if $p.PublicID}}改訂版を公開する{{else}}公開する{{end}}</button></form>{{end}}
+    <a class="button" href="/drafts/{{$v.ID}}/edit">編集する</a>
+    {{if and $p.PublicID (not $v.File.Path)}}<form method="post" action="/drafts/{{$v.ID}}/carry-over"><button class="button">前の版のPDFを引き継ぐ</button></form>{{end}}
+    <form method="post" action="/drafts/{{$v.ID}}/delete" data-confirm="この下書きを削除しますか？元には戻せません。"><button class="linklike danger">下書きを削除</button></form>
+  {{else}}<p class="muted">この下書きは閲覧だけできます。</p>{{end}}
+  </div>
+</div>
+<article class="doc">
+  <div class="doc-main">
+    <p class="doc-kicker">{{if $v.Category.Name}}{{$v.Category.Name}}{{else}}カテゴリ未選択{{end}}{{range $v.Fields}}<span class="sep">/</span>{{.Name}}{{end}} <span class="badge">下書き</span>{{if $p.Restricted}}<span class="badge restricted">関係者限定</span>{{end}}</p>
+    <h1 class="doc-title">{{if $v.Title}}{{$v.Title}}{{else}}（無題）{{end}}</h1>
+    {{with $v.TitleEn}}<p class="doc-title-en" lang="en">{{.}}</p>{{end}}
+    {{template "author-list" $v.Authors}}
+    <section><h2>要旨</h2>{{if $v.Abstract}}<p class="abstract">{{$v.Abstract}}</p>{{else}}<p class="muted">要旨はありません。</p>{{end}}</section>
+    {{if $v.RevisionNote}}<section><h2>この版での変更</h2><p class="pre">{{$v.RevisionNote}}</p></section>{{end}}
+    {{if or .Data.Cites .Data.HiddenCites}}<section><h2>引用している社内文書</h2>{{if .Data.Cites}}{{template "refs" .Data.Cites}}{{end}}{{if .Data.HiddenCites}}<p class="muted">ほかに、閲覧権限のない文書を{{.Data.HiddenCites}}件引用しています。</p>{{end}}</section>{{end}}
+    {{if $v.References}}<section><h2>参考文献</h2><ol class="bib">{{range $v.References}}<li>{{template "linked" .}}</li>{{end}}</ol></section>{{end}}
+    {{if .Data.Related}}<section><h2>関連文書</h2>{{template "refs" .Data.Related}}</section>{{end}}
+  </div>
+  <aside class="doc-side">
+    <section class="get">{{if $v.File.Path}}<a class="button wide" href="/drafts/{{$v.ID}}/pdf">PDFを確認する</a> <span class="muted">{{$v.File.Name}}（{{size $v.File.Size}}）</span>{{else}}<p class="muted">PDFはまだありません。</p>{{end}}</section>
+    {{if $v.Tags}}<section><h2>キーワード</h2><p>{{range $v.Tags}}<span class="tag">{{.}}</span> {{end}}</p></section>{{end}}
+    {{if or $v.Repos $v.DOI}}<section><h2>外部リンク</h2><ul class="plain">{{range $v.Repos}}<li>{{.}}</li>{{end}}{{with $v.DOI}}<li>DOI: {{.}}</li>{{end}}</ul></section>{{end}}
+    <section><h2>公開範囲</h2><p>{{if $p.Restricted}}関係者限定{{else}}社内全員{{end}}</p>{{if .Data.Access}}<p class="muted">閲覧を許可: {{range .Data.Access}}{{.}} {{end}}</p>{{end}}</section>
+  </aside>
+</article>
+{{end}}

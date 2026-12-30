@@ -1,0 +1,9 @@
+{{define "content"}}
+<h1>下書き</h1>
+{{if .Data.Drafts}}
+<table class="rows"><thead><tr><th>タイトル</th><th>種類</th><th>作成者</th><th>更新</th><th></th></tr></thead><tbody>
+{{range .Data.Drafts}}<tr><td><a href="/drafts/{{.Version.ID}}">{{if .Version.Title}}{{.Version.Title}}{{else}}（無題）{{end}}</a></td><td>{{if .Paper.PublicID}}<span class="docid">{{.Paper.PublicID}}</span> の改訂{{else}}新規{{end}}</td><td>{{.Version.Submitter}}</td><td>{{datetime .Version.UpdatedAt}}</td><td>{{if .CanEdit}}<a href="/drafts/{{.Version.ID}}/edit">編集</a>{{else}}閲覧のみ{{end}}</td></tr>{{end}}
+</tbody></table>
+{{else}}<p class="empty">下書きはありません。<a href="/submit">新しく投稿する</a></p>{{end}}
+<p class="muted">下書きは、投稿者・ユーザー名を入れた著者・閲覧を許可した人だけに見えます。管理者にも見えません。</p>
+{{end}}

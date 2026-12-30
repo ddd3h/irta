@@ -1,0 +1,59 @@
+{{define "content"}}
+{{$p := .Data.P}}{{$v := .Data.V}}{{$id := .Data.FullID}}
+<article class="doc">
+  <div class="doc-main">
+    {{if $p.Withdrawn}}<div class="notice bad"><p><strong>この文書は{{date $p.WithdrawnAt}}に取り下げられました。</strong></p><p class="pre">{{$p.WithdrawnReason}}</p></div>{{end}}
+    {{if lt $v.No $p.Latest}}<p class="notice">これは過去の版です。最新版は <a href="/abs/{{$p.PublicID}}">{{$p.PublicID}}v{{$p.Latest}}</a> です。</p>{{end}}
+    <p class="doc-kicker"><span class="docid">{{$id}}</span> <a href="/list/category/{{$v.Category.Slug}}">{{$v.Category.Name}}</a>{{range $v.Fields}}<span class="sep">/</span><a href="/list/field/{{.Slug}}">{{.Name}}</a>{{end}} {{template "badge" dict "Withdrawn" $p.Withdrawn "Status" $v.Status "Restricted" $p.Restricted}}</p>
+    <h1 class="doc-title">{{$v.Title}}</h1>
+    {{with $v.TitleEn}}<p class="doc-title-en" lang="en">{{.}}</p>{{end}}
+    {{template "author-list" $v.Authors}}
+    <p class="muted">投稿 {{date $p.PublishedAt}}{{if gt $v.No 1}}、この版 {{date $v.PublishedAt}}{{end}}</p>
+    <section><h2>要旨</h2>{{if $v.Abstract}}<p class="abstract">{{$v.Abstract}}</p>{{else}}<p class="muted">要旨はありません。</p>{{end}}</section>
+    {{if $v.RevisionNote}}<section><h2>この版での変更</h2><p class="pre">{{$v.RevisionNote}}</p></section>{{end}}
+    {{if or .Data.Cites .Data.HiddenCites}}<section><h2>引用している社内文書</h2>{{if .Data.Cites}}{{template "refs" .Data.Cites}}{{end}}{{if .Data.HiddenCites}}<p class="muted">ほかに、閲覧権限のない文書を{{.Data.HiddenCites}}件引用しています。</p>{{end}}</section>{{end}}
+    {{if $v.References}}<section><h2>参考文献</h2><ol class="bib">{{range $v.References}}<li>{{template "linked" .}}</li>{{end}}</ol></section>{{end}}
+    {{if .Data.CitedBy}}<section><h2>この文書を引用している文書</h2>{{template "refs" .Data.CitedBy}}</section>{{end}}
+    {{if .Data.Related}}<section><h2>関連文書</h2>{{template "refs" .Data.Related}}</section>{{end}}
+    <section class="cite">
+      <h2>引用する</h2>
+      <div class="copy"><p id="cite-text">{{.Data.Citation}}</p><button type="button" class="button" data-copy="cite-text">引用文をコピー</button></div>
+      <div class="copy"><pre id="cite-bib">{{.Data.BibTeX}}</pre><button type="button" class="button" data-copy="cite-bib">BibTeXをコピー</button></div>
+      <div class="copy"><p id="cite-url" class="docid">{{.Data.Permalink}}</p><button type="button" class="button" data-copy="cite-url">この版のURLをコピー</button></div>
+    </section>
+  </div>
+  <aside class="doc-side">
+    {{if or (not $p.Withdrawn) .User.IsAdmin}}
+    <section class="get">
+      <a class="button primary wide" href="/pdf/{{$id}}">PDFを開く</a>
+      <a href="/pdf/{{$id}}?download=1">ダウンロード</a> <span class="muted">{{size $v.File.Size}}</span>
+    </section>
+    {{end}}
+    <section><h2>版の履歴</h2>
+      <ol class="history">{{range .Data.History}}<li{{if eq .No $v.No}} aria-current="true"{{end}}><a class="docid" href="/abs/{{$p.PublicID}}v{{.No}}">v{{.No}}</a> <time datetime="{{iso .PublishedAt}}">{{datetime .PublishedAt}}</time> <span class="muted">{{size .File.Size}}</span>{{with .RevisionNote}}<p class="pre">{{.}}</p>{{end}}</li>{{end}}</ol>
+    </section>
+    {{if $v.Tags}}<section><h2>キーワード</h2><p>{{range $v.Tags}}<a class="tag" href="/list/tag/{{.}}">{{.}}</a> {{end}}</p></section>{{end}}
+    {{if or $v.Repos $v.DOI}}<section><h2>外部リンク</h2><ul class="plain">{{range $v.Repos}}<li><a href="{{.}}" rel="noopener noreferrer" target="_blank">{{.}}</a></li>{{end}}{{with $v.DOI}}<li>DOI: <a href="https://doi.org/{{.}}" rel="noopener noreferrer" target="_blank">{{.}}</a></li>{{end}}</ul></section>{{end}}
+    <section><h2>書誌</h2><dl class="facts">
+      <dt>状態</dt><dd>{{if $p.Withdrawn}}取り下げ{{else}}{{status $v.Status}}{{end}}</dd>
+      <dt>公開範囲</dt><dd>{{if $p.Restricted}}関係者限定{{else}}社内全員{{end}}</dd>
+      <dt>言語</dt><dd>{{lang $v.Lang}}</dd>
+      <dt>投稿者</dt><dd>{{$v.Submitter}}</dd>
+      <dt>SHA-256</dt><dd class="hash">{{$v.File.SHA256}}</dd>
+    </dl></section>
+    {{if .Data.CanEdit}}<section class="manage"><h2>この文書の管理</h2>
+      {{if not $p.Withdrawn}}
+        {{if eq .Data.DraftID -1}}<p class="muted">ほかの人が改訂の下書きを作っています。</p>
+        {{else}}<form method="post" action="/abs/{{$p.PublicID}}/revise"><button class="button">{{if .Data.DraftID}}改訂の下書きを続ける{{else}}改訂版を作る{{end}}</button></form>{{end}}
+      {{end}}
+      <p><a href="/abs/{{$p.PublicID}}/access">公開範囲を変える</a></p>
+      {{if not $p.Withdrawn}}<p><a href="/abs/{{$p.PublicID}}/withdraw">取り下げる</a></p>{{end}}
+      {{if .User.IsAdmin}}
+        {{if $p.Withdrawn}}<form method="post" action="/abs/{{$p.PublicID}}/reinstate"><button class="button">公開に戻す</button></form>
+        {{else if eq $v.No $p.Latest}}<form method="post" action="/abs/{{$p.PublicID}}/status" class="inline"><label><span class="label">最新版の状態</span><select name="status"><option value="preprint">未査読</option><option value="reviewed"{{if eq $v.Status "reviewed"}} selected{{end}}>レビュー済み</option><option value="accepted"{{if eq $v.Status "accepted"}} selected{{end}}>承認済み</option></select></label><button class="button">変更</button></form>{{end}}
+        <p><a href="/admin/audit?target={{$p.PublicID}}">操作の記録</a></p>
+      {{end}}
+    </section>{{end}}
+  </aside>
+</article>
+{{end}}

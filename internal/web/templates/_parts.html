@@ -1,0 +1,60 @@
+{{define "authors"}}{{range $i, $a := .}}{{if $i}}、{{end}}<a href="/list/author/{{$a.Name}}">{{$a.Name}}</a>{{end}}{{end}}
+
+{{define "badge"}}{{if .Withdrawn}}<span class="badge withdrawn">取り下げ</span>{{else if ne .Status "preprint"}}<span class="badge {{.Status}}">{{status .Status}}</span>{{end}}{{if .Restricted}}<span class="badge restricted">関係者限定</span>{{end}}{{end}}
+
+{{define "items"}}
+<ol class="entries">
+{{range .}}
+  <li class="entry">
+    <div class="entry-id">
+      <a class="docid" href="/abs/{{.PublicID}}">{{.FullID}}</a>
+      <time datetime="{{iso .PublishedAt}}">{{date .PublishedAt}}</time>
+      {{if gt .Latest 1}}<span class="muted">改訂 {{date .RevisedAt}}</span>{{end}}
+      {{if not .Withdrawn}}<a href="/pdf/{{.PublicID}}">PDF</a>{{end}}
+    </div>
+    <div class="entry-body">
+      <h3><a href="/abs/{{.PublicID}}">{{.Version.Title}}</a> {{template "badge" dict "Withdrawn" .Withdrawn "Status" .Version.Status "Restricted" .Restricted}}</h3>
+      {{with .Version.TitleEn}}<p class="title-en" lang="en">{{.}}</p>{{end}}
+      <p class="entry-authors">{{template "authors" .Version.Authors}}</p>
+      {{with .Version.Abstract}}<p class="entry-abstract">{{excerpt .}}</p>{{end}}
+      <p class="entry-meta"><a href="/list/category/{{.Version.Category.Slug}}">{{.Version.Category.Name}}</a>{{range .Version.Fields}}<span class="sep">/</span><a href="/list/field/{{.Slug}}">{{.Name}}</a>{{end}}{{range .Version.Tags}} <a class="tag" href="/list/tag/{{.}}">{{.}}</a>{{end}}</p>
+    </div>
+  </li>
+{{end}}
+</ol>
+{{end}}
+
+{{define "pager"}}{{if gt .Pages 1}}
+<nav class="pager" aria-label="ページ送り">
+  {{if .Prev}}<a href="{{.Prev}}" rel="prev">前の25件</a>{{else}}<span class="muted">前の25件</span>{{end}}
+  <span>{{.Page}} / {{.Pages}} ページ</span>
+  {{if .Next}}<a href="{{.Next}}" rel="next">次の25件</a>{{else}}<span class="muted">次の25件</span>{{end}}
+</nav>{{end}}{{end}}
+
+{{define "refs"}}<ul class="reflist">{{range .}}<li><a class="docid" href="/abs/{{.ID}}">{{.ID}}</a> {{with .Title}}<span class="ref-title">{{.}}</span>{{end}}{{with .Authors}} <span class="muted">{{.}}</span>{{end}}{{if .Withdrawn}} <span class="badge withdrawn">取り下げ</span>{{end}}</li>{{end}}</ul>{{end}}
+
+{{define "linked"}}{{range links .}}{{if .URL}}<a href="{{.URL}}" rel="noopener noreferrer" target="_blank">{{.Text}}</a>{{else}}{{.Text}}{{end}}{{end}}{{end}}
+
+{{define "author-list"}}<ul class="authors">{{range .}}<li><a href="/list/author/{{.Name}}">{{.Name}}</a>{{with .Affiliation}}<span class="muted">（{{.}}）</span>{{end}}</li>{{end}}</ul>{{end}}
+
+{{define "author-row"}}
+<div class="author-row" data-row>
+  <label><span class="label">氏名</span><input name="author_name" value="{{.Name}}" maxlength="200" autocomplete="off"></label>
+  <label><span class="label">所属</span><input name="author_affiliation" value="{{.Affiliation}}" maxlength="200" autocomplete="off"></label>
+  <label><span class="label">ユーザー名<span class="muted">（社内の人なら）</span></span><input name="author_username" value="{{.Username}}" maxlength="64" list="user-list" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+  <span class="row-tools"><button type="button" data-up title="1つ上へ" hidden>↑</button><button type="button" data-remove title="この著者を外す" hidden>外す</button></span>
+</div>
+{{end}}
+
+{{define "user-list"}}<datalist id="user-list">{{range .}}<option value="{{.Username}}">{{.DisplayName}}</option>{{end}}</datalist>{{end}}
+
+{{define "errors"}}{{if .}}<div class="notice bad" role="alert"><p>次の点を直してください。</p><ul>{{range .}}<li>{{.}}</li>{{end}}</ul></div>{{end}}{{end}}
+
+{{define "access-fields"}}
+<div class="choices">
+  <label><input type="radio" name="visibility" value="internal"{{if eq .Visibility "internal"}} checked{{end}}> <span><strong>社内全員</strong> irtaにログインできる人なら誰でも読めます。</span></label>
+  <label><input type="radio" name="visibility" value="restricted"{{if eq .Visibility "restricted"}} checked{{end}}> <span><strong>関係者限定</strong> 投稿者、ユーザー名を入れた著者、管理者、下の欄の人だけが読めます。検索や引用にも題名を出さず、Mattermostにも通知しません。</span></label>
+</div>
+<label><span class="label">閲覧を許可する人<span class="muted">（ユーザー名を空白で区切る。任意）</span></span>
+<input name="access" value="{{.Access}}" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="yamada suzuki"></label>
+{{end}}

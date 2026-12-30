@@ -1,0 +1,219 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strings"
+	"time"
+)
+
+type User struct {
+	ID           int64
+	Username     string
+	DisplayName  string
+	Affiliation  string
+	Role         string
+	State        string
+	PasswordHash string
+	MustChange   bool
+	ExternalID   string
+	CreatedAt    time.Time
+	LastLoginAt  time.Time
+}
+
+func (u *User) IsAdmin() bool { return u != nil && u.Role == "admin" }
+
+const userCols = `u.id, u.username, u.display_name, u.affiliation, u.role, u.state, u.password_hash,
+	u.must_change_password, coalesce(u.external_id, ''), u.created_at, u.last_login_at`
+
+type scanner interface{ Scan(...any) error }
+
+func scanUser(r scanner, extra ...any) (*User, error) {
+	var u User
+	var created, last sql.NullString
+	err := r.Scan(append([]any{&u.ID, &u.Username, &u.DisplayName, &u.Affiliation, &u.Role, &u.State,
+		&u.PasswordHash, &u.MustChange, &u.ExternalID, &created, &last}, extra...)...)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	u.CreatedAt, u.LastLoginAt = parseTime(created), parseTime(last)
+	return &u, nil
+}
+
+func (s *Store) UserByID(ctx context.Context, id int64) (*User, error) {
+	return scanUser(s.r.QueryRowContext(ctx, "SELECT "+userCols+" FROM users u WHERE u.id = ?", id))
+}
+
+func (s *Store) UserByName(ctx context.Context, name string) (*User, error) {
+	return scanUser(s.r.QueryRowContext(ctx, "SELECT "+userCols+" FROM users u WHERE u.username = ?", name))
+}
+
+func (s *Store) UserByExternalID(ctx context.Context, id string) (*User, error) {
+	return scanUser(s.r.QueryRowContext(ctx, "SELECT "+userCols+" FROM users u WHERE u.external_id = ?", id))
+}
+
+func (s *Store) Users(ctx context.Context, onlyActive bool) ([]*User, error) {
+	q := "SELECT " + userCols + " FROM users u"
+	if onlyActive {
+		q += " WHERE u.state = 'active'"
+	}
+	rows, err := s.r.QueryContext(ctx, q+" ORDER BY u.state = 'pending' DESC, u.username")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*User
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// CreateUser は利用者を追加する。ユーザー名が使われていれば ErrConflict。
+func CreateUser(ctx context.Context, tx *sql.Tx, u *User) error {
+	res, err := tx.ExecContext(ctx, `INSERT INTO users
+		(username, display_name, affiliation, role, state, password_hash, must_change_password, external_id, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, nullif(?, ''), ?)`,
+		u.Username, u.DisplayName, u.Affiliation, u.Role, u.State, u.PasswordHash, u.MustChange, u.ExternalID, FormatTime(time.Now()))
+	if err != nil {
+		if strings.Contains(err.Error(), "UNIQUE") {
+			return ErrConflict
+		}
+		return err
+	}
+	u.ID, err = res.LastInsertId()
+	return err
+}
+
+// UpdateUser は利用者の情報を保存する。有効な管理者がいなくなる変更は拒否する。
+func UpdateUser(ctx context.Context, tx *sql.Tx, u *User) error {
+	const countAdmins = "SELECT count(*) FROM users WHERE role = 'admin' AND state = 'active'"
+	var before, after int
+	if err := tx.QueryRowContext(ctx, countAdmins).Scan(&before); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE users SET display_name = ?, affiliation = ?, role = ?, state = ?,
+		password_hash = ?, must_change_password = ?, external_id = nullif(?, '') WHERE id = ?`,
+		u.DisplayName, u.Affiliation, u.Role, u.State, u.PasswordHash, u.MustChange, u.ExternalID, u.ID)
+	if err != nil {
+		if strings.Contains(err.Error(), "UNIQUE") {
+			return ErrConflict
+		}
+		return err
+	}
+	if err := tx.QueryRowContext(ctx, countAdmins).Scan(&after); err != nil {
+		return err
+	}
+	if before > 0 && after == 0 {
+		return errors.New("有効な管理者が1人もいなくなるため、変更できません")
+	}
+	return nil
+}
+
+type Session struct {
+	TokenHash  string
+	UserID     int64
+	CreatedAt  time.Time
+	LastSeenAt time.Time
+	IP         string
+	UserAgent  string
+}
+
+// CreateSession はセッションを作り、ついでに期限の切れたものを片付ける。
+func (s *Store) CreateSession(ctx context.Context, ss Session, idle, max time.Duration) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
+		now := ss.CreatedAt
+		if _, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE last_seen_at < ? OR created_at < ?",
+			FormatTime(now.Add(-idle)), FormatTime(now.Add(-max))); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO sessions (token_hash, user_id, created_at, last_seen_at, ip, user_agent)
+			VALUES (?, ?, ?, ?, ?, ?)`, ss.TokenHash, ss.UserID, FormatTime(now), FormatTime(now), ss.IP, ss.UserAgent); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "UPDATE users SET last_login_at = ? WHERE id = ?", FormatTime(now), ss.UserID)
+		return err
+	})
+}
+
+// SessionUser は有効なセッションの持ち主を返す。無効化された利用者のセッションは使えない。
+func (s *Store) SessionUser(ctx context.Context, tokenHash string, now time.Time, idle, max time.Duration) (*User, error) {
+	var seen sql.NullString
+	u, err := scanUser(s.r.QueryRowContext(ctx, "SELECT "+userCols+`, s.last_seen_at FROM sessions s JOIN users u ON u.id = s.user_id
+		WHERE s.token_hash = ? AND u.state = 'active' AND s.last_seen_at >= ? AND s.created_at >= ?`,
+		tokenHash, FormatTime(now.Add(-idle)), FormatTime(now.Add(-max))), &seen)
+	if err != nil {
+		return nil, err
+	}
+	// 閲覧のたびに書き込まないよう、最終利用時刻は5分に1回だけ更新する。
+	if now.Sub(parseTime(seen)) > 5*time.Minute {
+		if _, err := s.w.ExecContext(ctx, "UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?", FormatTime(now), tokenHash); err != nil {
+			return nil, err
+		}
+	}
+	return u, nil
+}
+
+func (s *Store) DeleteSession(ctx context.Context, tokenHash string) error {
+	_, err := s.w.ExecContext(ctx, "DELETE FROM sessions WHERE token_hash = ?", tokenHash)
+	return err
+}
+
+// DeleteUserSessions は利用者の全セッションを消す。except があればそれだけ残す。
+func DeleteUserSessions(ctx context.Context, tx *sql.Tx, userID int64, except string) error {
+	_, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?", userID, except)
+	return err
+}
+
+type AuditEntry struct {
+	At       time.Time
+	Username string
+	Action   string
+	Target   string
+	Detail   string
+	IP       string
+}
+
+func Audit(ctx context.Context, tx *sql.Tx, userID int64, action, target, detail, ip string) error {
+	_, err := tx.ExecContext(ctx, "INSERT INTO audit_log (at, user_id, action, target, detail, ip) VALUES (?, ?, ?, ?, ?, ?)",
+		FormatTime(time.Now()), nullID(userID), action, target, detail, ip)
+	return err
+}
+
+// AuditNow は単独の書き込みとして監査ログを残す。
+func (s *Store) AuditNow(ctx context.Context, userID int64, action, target, detail, ip string) error {
+	return s.Write(ctx, func(tx *sql.Tx) error { return Audit(ctx, tx, userID, action, target, detail, ip) })
+}
+
+func (s *Store) AuditLog(ctx context.Context, target string, limit, offset int) ([]AuditEntry, int, error) {
+	var total int
+	if err := s.r.QueryRowContext(ctx, "SELECT count(*) FROM audit_log WHERE ? IN ('', target)", target).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	rows, err := s.r.QueryContext(ctx, `SELECT a.at, coalesce(u.username, ''), a.action, a.target, a.detail, a.ip
+		FROM audit_log a LEFT JOIN users u ON u.id = a.user_id WHERE ? IN ('', a.target)
+		ORDER BY a.id DESC LIMIT ? OFFSET ?`, target, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var out []AuditEntry
+	for rows.Next() {
+		var e AuditEntry
+		var at sql.NullString
+		if err := rows.Scan(&at, &e.Username, &e.Action, &e.Target, &e.Detail, &e.IP); err != nil {
+			return nil, 0, err
+		}
+		e.At = parseTime(at)
+		out = append(out, e)
+	}
+	return out, total, rows.Err()
+}

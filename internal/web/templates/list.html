@@ -1,0 +1,8 @@
+{{define "content"}}
+<h1>{{.Title}}</h1>
+{{if .Data.Items}}
+<p class="muted">{{.Data.Pager.Total}}件中 {{.Data.Pager.From}}〜{{.Data.Pager.To}}件目{{if .Data.ByRevision}}（改訂の新しい順）{{else}}（投稿の新しい順）{{end}}</p>
+{{template "items" .Data.Items}}
+{{template "pager" .Data.Pager}}
+{{else}}<p class="empty">該当する文書はありません。</p>{{end}}
+{{end}}

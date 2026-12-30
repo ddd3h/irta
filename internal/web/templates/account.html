@@ -1,0 +1,25 @@
+{{define "content"}}
+<section class="narrow">
+<h1>アカウント</h1>
+{{with .Data.Error}}<p class="notice bad" role="alert">{{.}}</p>{{end}}
+<p>ユーザー名: <span class="docid">{{.User.Username}}</span>{{if .User.IsAdmin}}（管理者）{{end}}</p>
+{{if not .User.MustChange}}
+<form method="post" action="/account" class="stack">
+  <label><span class="label">表示名</span><input name="display_name" value="{{.User.DisplayName}}" maxlength="100" required autocomplete="name"></label>
+  <label><span class="label">所属<span class="muted">（投稿時の初期値になります）</span></span><input name="affiliation" value="{{.User.Affiliation}}" maxlength="200" autocomplete="organization"></label>
+  <button class="button">保存</button>
+</form>
+{{end}}
+{{if .User.PasswordHash}}
+<h2>パスワードの変更</h2>
+<form method="post" action="/account/password" class="stack">
+  <label><span class="label">現在のパスワード</span><input type="password" name="current" required autocomplete="current-password" maxlength="72"></label>
+  <label><span class="label">新しいパスワード<span class="muted">（12文字以上）</span></span><input type="password" name="new" required minlength="12" maxlength="72" autocomplete="new-password"></label>
+  <label><span class="label">新しいパスワード（確認）</span><input type="password" name="confirm" required minlength="12" maxlength="72" autocomplete="new-password"></label>
+  <button class="button">変更</button>
+</form>
+{{else}}<p class="muted">共有メールのアカウントでログインしています。パスワードや2段階認証は、共有メール側で管理します。</p>{{end}}
+<h2>ほかの端末</h2>
+<form method="post" action="/account/logout-others"><button class="button">ほかの端末をすべてログアウト</button></form>
+</section>
+{{end}}

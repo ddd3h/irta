@@ -1,0 +1,17 @@
+{{define "content"}}
+<h1>{{.Title}}</h1>
+{{$kind := .Data.Kind}}
+{{with .Data.Error}}<p class="notice bad" role="alert">{{.}}</p>{{end}}
+<p class="muted">使わなくなった項目は「表示」を外すと、新しい投稿で選べなくなります。過去の文書の分類は残ります。</p>
+<div class="terms">
+{{range .Data.Terms}}<form method="post" action="/admin/terms/{{$kind}}" class="term-row"><input type="hidden" name="id" value="{{.ID}}"><span class="docid">{{.Slug}}</span><input name="name" value="{{.Name}}" required maxlength="100" aria-label="日本語名"><input name="name_en" value="{{.NameEn}}" maxlength="200" aria-label="英語名"><input type="number" name="sort" value="{{.Sort}}" aria-label="並び順"><label><input type="checkbox" name="active" value="1"{{if .Active}} checked{{end}}> 表示</label><span class="muted">{{.Count}}件</span><button class="button">保存</button></form>{{end}}
+</div>
+<h2>追加</h2>
+<form method="post" action="/admin/terms/{{$kind}}" class="stack narrow-form"><input type="hidden" name="active" value="1">
+  <label><span class="label">URL用の名前<span class="muted">（英小文字・数字・ハイフン。後から変えられません）</span></span><input name="slug" required maxlength="60" pattern="[a-z0-9]+(-[a-z0-9]+)*" class="mono"></label>
+  <label><span class="label">日本語名</span><input name="name" required maxlength="100"></label>
+  <label><span class="label">英語名</span><input name="name_en" maxlength="200"></label>
+  <label><span class="label">並び順</span><input type="number" name="sort" value="100"></label>
+  <button class="button">追加</button>
+</form>
+{{end}}

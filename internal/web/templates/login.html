@@ -1,0 +1,20 @@
+{{define "content"}}
+<section class="narrow login">
+  <h1>ログイン</h1>
+  {{with .Data.Error}}<p class="notice bad" role="alert">{{.}}</p>{{end}}
+  {{if .Data.Webmail}}
+  <p>共有メールのアカウントで利用できます。</p>
+  <p><a class="button primary wide" href="/auth/webmail?next={{.Data.Next}}">共有メールでログイン</a></p>
+  {{end}}
+  {{if .Data.Local}}
+  {{if .Data.Webmail}}<details{{if .Data.Username}} open{{end}}><summary>irta専用のパスワードでログイン</summary>{{end}}
+  <form method="post" action="/login" class="stack">
+    <input type="hidden" name="next" value="{{.Data.Next}}">
+    <label><span class="label">ユーザー名</span><input name="username" value="{{.Data.Username}}" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="64"></label>
+    <label><span class="label">パスワード</span><input type="password" name="password" autocomplete="current-password" required maxlength="72"></label>
+    <button class="button{{if not .Data.Webmail}} primary{{end}}">ログイン</button>
+  </form>
+  {{if .Data.Webmail}}</details>{{end}}
+  {{end}}
+</section>
+{{end}}

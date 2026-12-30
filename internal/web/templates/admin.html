@@ -1,0 +1,13 @@
+{{define "content"}}
+<h1>管理</h1>
+<ul class="plain adminnav"><li><a href="/admin/users">利用者</a>（{{.Data.Users}}人{{if .Data.Pending}}、<strong>承認待ち {{.Data.Pending}}人</strong>{{end}}）</li><li><a href="/admin/terms/categories">文書カテゴリ</a></li><li><a href="/admin/terms/fields">研究分野・技術分野</a></li><li><a href="/admin/audit">操作の記録</a></li></ul>
+<h2>サーバー</h2>
+{{if .Data.Low}}<p class="notice bad">空き容量が下限に近いため、新しいPDFを受け付けていません。</p>{{end}}
+<dl class="facts"><dt>ディスクの空き</dt><dd>{{size .Data.Free}}（下限 {{size .Data.MinFree}}）</dd><dt>使用メモリ</dt><dd>{{size .Data.Memory}}（Goが確保中の量）</dd><dt>Mattermost通知</dt><dd>{{if .Data.Notify}}有効{{else}}無効{{end}}</dd></dl>
+{{if .Data.Failed}}
+<h2>送れなかった通知</h2>
+<table class="rows"><thead><tr><th>文書</th><th>種類</th><th>日時</th><th>原因</th><th></th></tr></thead><tbody>
+{{range .Data.Failed}}<tr><td><a class="docid" href="/abs/{{.FullID}}">{{.FullID}}</a> {{.Title}}</td><td>{{event .Event}}</td><td>{{datetime .CreatedAt}}</td><td>{{.LastError}}</td><td><form method="post" action="/admin/notifications/{{.ID}}/retry"><button class="button">送り直す</button></form></td></tr>{{end}}
+</tbody></table>{{end}}
+{{if .Data.Withdrawn}}<h2>取り下げた文書</h2>{{template "items" .Data.Withdrawn}}<p><a href="/search?status=withdrawn">すべて見る</a></p>{{end}}
+{{end}}
