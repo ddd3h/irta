@@ -70,7 +70,7 @@ sudo irta healthcheck
 
 ### 5. nginxと証明書
 
-DNSで、irtaのホスト名をこのサーバーに向けておきます。
+DNSで、irtaのホスト名をこのサーバーに向けておきます。Cloudflareを使うときは「DNSのみ」にします。プロキシを有効にすると、文書の中身がCloudflareを通るうえ、接続元がすべてCloudflareのアドレスになり、`IRTA_ALLOWED_NETWORKS` とログイン試行の制限が正しく働きません。
 
 ホスト名、ポート、PDFの上限は `.env` から入るので、nginxの設定を手で書き換える必要はありません。
 
@@ -78,14 +78,14 @@ DNSで、irtaのホスト名をこのサーバーに向けておきます。
 
    ```sh
    sudo irta nginx-config -before-cert | sudo tee /etc/nginx/sites-available/irta
-   sudo ln -s /etc/nginx/sites-available/irta /etc/nginx/sites-enabled/irta
+   sudo ln -s /etc/nginx/sites-available/irta /etc/nginx/sites-enabled/zz-irta
    sudo nginx -t && sudo systemctl reload nginx
    ```
 
 2. 証明書を取る
 
    ```sh
-   sudo certbot certonly --webroot -w /var/www/html -d irta.example.com
+   sudo certbot certonly --webroot -w /var/www/html -d irta.example.com --deploy-hook "systemctl reload nginx"
    ```
 
 3. すべての設定に置き換える
@@ -94,6 +94,10 @@ DNSで、irtaのホスト名をこのサーバーに向けておきます。
    sudo irta nginx-config | sudo tee /etc/nginx/sites-available/irta
    sudo nginx -t && sudo systemctl reload nginx
    ```
+
+`sites-enabled` での名前は `zz-irta` にします。nginxは名前順に読み、最初に読んだサイトを既定にします。ほかのサイトより前に読まれると、ホスト名の合わない接続の行き先がirtaに変わります。
+
+`--deploy-hook` は、証明書が自動で更新されたときに、nginxへ新しい証明書を読み込ませるために付けます。
 
 `nginx -t` が失敗したら、再読み込みはせずに設定を直します。`reload` は、ほかのサイトの接続を切りません。
 

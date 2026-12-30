@@ -43,6 +43,10 @@ func TestSetupCommands(t *testing.T) {
 			t.Errorf("nginx-config に %q がない", want)
 		}
 	}
+	// 443番の待ち受けはほかのサイトと共用なので、ポート全体に効く指定を入れない。
+	if strings.Contains(full, "443 ssl http2") || strings.Contains(full, "default_server") {
+		t.Error("ほかのサイトの動作を変える指定がある")
+	}
 	if strings.Contains(full, "irta.example.com") || strings.Contains(full, ":8090") {
 		t.Error("ひな形の値が残っている")
 	}
