@@ -1,0 +1,14 @@
+# irta の秘密の値。/etc/irta/environment に置き、root:irta の 0640 にする。
+# systemd とシェルの両方が読むため、「名前=値」だけを書き、値に空白や引用符を使わない。
+
+# 共有メールとの共有鍵。共有メール側の .env にも同じ値を書く。作り方: openssl rand -hex 32
+IRTA_SSO_SECRET=
+
+# Mattermost の Incoming Webhook。URLを知っていれば誰でも投稿できるので、秘密として扱う
+IRTA_MATTERMOST_WEBHOOK_URL=
+
+# バックアップ
+IRTA_BACKUP_DIR=/var/backups/irta
+IRTA_BACKUP_KEEP=30
+# 別のサーバーへの退避先（rsync の書き方。例: backup@nas.example.com:/srv/irta）。空なら退避しない
+IRTA_BACKUP_REMOTE=

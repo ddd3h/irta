@@ -2,12 +2,14 @@
 package auth
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"regexp"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
@@ -39,25 +41,46 @@ func CheckPasswordRules(pw string) error {
 	return nil
 }
 
-func HashPassword(pw string) (string, error) {
+// ErrBusy は、パスワードの計算が混み合っていて順番が来なかったことを表す。
+var ErrBusy = errors.New("ログインが混み合っています")
+
+// acquire は計算の順番を待つ。相手が切断したら待つのをやめ、待ち時間にも上限を置く。
+func acquire(ctx context.Context) error {
+	t := time.NewTimer(5 * time.Second)
+	defer t.Stop()
+	select {
+	case hashing <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return ErrBusy
+	}
+}
+
+func HashPassword(ctx context.Context, pw string) (string, error) {
 	if err := CheckPasswordRules(pw); err != nil {
 		return "", err
 	}
-	hashing <- struct{}{}
+	if err := acquire(ctx); err != nil {
+		return "", err
+	}
 	defer func() { <-hashing }()
 	h, err := bcrypt.GenerateFromPassword([]byte(pw), Cost)
 	return string(h), err
 }
 
 // VerifyPassword は hash が空（パスワードのない利用者や、存在しない利用者）でも同じだけ計算する。
-func VerifyPassword(hash, pw string) bool {
-	hashing <- struct{}{}
+func VerifyPassword(ctx context.Context, hash, pw string) (bool, error) {
+	if err := acquire(ctx); err != nil {
+		return false, err
+	}
 	defer func() { <-hashing }()
 	h := []byte(hash)
 	if hash == "" {
 		h = dummyHash()
 	}
-	return bcrypt.CompareHashAndPassword(h, []byte(pw)) == nil && hash != ""
+	return bcrypt.CompareHashAndPassword(h, []byte(pw)) == nil && hash != "", nil
 }
 
 // NewToken は推測できない乱数の文字列を作る（約130ビット）。

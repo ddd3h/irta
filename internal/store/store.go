@@ -18,7 +18,8 @@ import (
 	"strings"
 	"time"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 //go:embed migrations/*.sql
@@ -298,4 +299,10 @@ func (s *Store) CheckRecords(ctx context.Context) ([]string, error) {
 		UNION ALL
 		SELECT '検索用の情報がない: ' || p.public_id FROM papers p WHERE p.public_id IS NOT NULL
 			AND NOT EXISTS (SELECT 1 FROM paper_search s WHERE s.paper_id = p.id)`)
+}
+
+// IsFull は、ディスクの空きがなくてDBに書けなかったエラーかどうかを返す。
+func IsFull(err error) bool {
+	var e *sqlite.Error
+	return errors.As(err, &e) && e.Code()&0xff == sqlite3.SQLITE_FULL
 }

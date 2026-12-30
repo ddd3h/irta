@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -122,11 +123,15 @@ func (s *Server) check(ctx context.Context, u *store.User, d *store.Draft, f *dr
 		bad("著者は%d人以内にしてください", maxAuthors)
 		f.Authors = f.Authors[:maxAuthors]
 	}
+	linked := map[int64]bool{}
+	for _, a := range d.Version.Authors {
+		linked[a.UserID] = true
+	}
 	for i := range f.Authors {
 		a := &f.Authors[i]
 		if a.Username != "" {
 			au, err := s.db.UserByName(ctx, a.Username)
-			if errors.Is(err, store.ErrNotFound) || (err == nil && au.State != "active") {
+			if errors.Is(err, store.ErrNotFound) || (err == nil && au.State != "active" && !linked[au.ID]) {
 				bad("著者のユーザー名「%s」が見つかりません", a.Username)
 			} else if err != nil {
 				return nil, nil, err
@@ -239,7 +244,7 @@ func (s *Server) check(ctx context.Context, u *store.User, d *store.Draft, f *dr
 
 	if d.Paper.PublicID == "" {
 		var accessErrs []string
-		if in.Visibility, in.AccessIDs, accessErrs, err = s.checkAccess(ctx, f.Visibility, f.Access); err != nil {
+		if in.Visibility, in.AccessIDs, accessErrs, err = s.checkAccess(ctx, d.Paper.ID, f.Visibility, f.Access); err != nil {
 			return nil, nil, err
 		}
 		errs = append(errs, accessErrs...)
@@ -248,16 +253,16 @@ func (s *Server) check(ctx context.Context, u *store.User, d *store.Draft, f *dr
 }
 
 func (s *Server) checkTerms(ctx context.Context, u *store.User, d *store.Draft, f *draftForm) (category int64, fields []int64, err error) {
-	cats, err := s.db.Taxonomy(ctx, u, "categories", false)
+	cats, err := s.usableTerms(ctx, u, "categories", d)
 	if err != nil {
 		return 0, nil, err
 	}
 	for _, t := range cats {
-		if t.ID == f.Category && (t.Active || t.ID == d.Version.Category.ID) {
+		if t.ID == f.Category {
 			category = t.ID
 		}
 	}
-	fs, err := s.db.Taxonomy(ctx, u, "fields", false)
+	fs, err := s.usableTerms(ctx, u, "fields", d)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -269,9 +274,28 @@ func (s *Server) checkTerms(ctx context.Context, u *store.User, d *store.Draft, 
 	return category, fields, nil
 }
 
+// usableTerms は入力画面で選べる種別や分野。使わなくなったものは、この下書きにすでに付いている場合だけ含める。
+func (s *Server) usableTerms(ctx context.Context, u *store.User, kind string, d *store.Draft) ([]store.Term, error) {
+	all, err := s.db.Taxonomy(ctx, u, kind, false)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(all, func(t store.Term) bool {
+		if t.Active || d == nil {
+			return !t.Active
+		}
+		has := func(x store.Term) bool { return x.ID == t.ID }
+		return !(kind == "categories" && has(d.Version.Category)) && !(kind == "fields" && slices.ContainsFunc(d.Version.Fields, has))
+	}), nil
+}
+
 // checkAccess は公開範囲の入力を確かめる。値が不正なら、狭い方（関係者限定）に倒す。
-func (s *Server) checkAccess(ctx context.Context, visibility, access string) (string, []int64, []string, error) {
+func (s *Server) checkAccess(ctx context.Context, paperID int64, visibility, access string) (string, []int64, []string, error) {
 	var errs []string
+	already, err := s.db.AccessList(ctx, paperID)
+	if err != nil {
+		return "", nil, nil, err
+	}
 	if visibility != store.VisibilityInternal && visibility != store.VisibilityRestricted {
 		visibility = store.VisibilityRestricted
 		errs = append(errs, "公開範囲を選んでください")
@@ -280,7 +304,7 @@ func (s *Server) checkAccess(ctx context.Context, visibility, access string) (st
 	for _, name := range strings.FieldsFunc(textnorm.Fold(access), func(r rune) bool { return strings.ContainsRune(" ,、", r) }) {
 		name = strings.TrimPrefix(name, "@")
 		u, err := s.db.UserByName(ctx, name)
-		if errors.Is(err, store.ErrNotFound) || (err == nil && u.State != "active") {
+		if errors.Is(err, store.ErrNotFound) || (err == nil && u.State != "active" && !slices.Contains(already, u.Username)) {
 			errs = append(errs, fmt.Sprintf("閲覧を許可するユーザー名「%s」が見つかりません", shortText(name)))
 			continue
 		}
@@ -309,23 +333,8 @@ type submission struct {
 
 // receive は投稿フォームを先頭から順に読む。PDFは届いた分からディスクに書き、メモリには溜めない。
 func (s *Server) receive(w http.ResponseWriter, r *http.Request) (_ *submission, err error) {
-	select {
-	case s.uploads <- struct{}{}:
-	default:
-		t := time.NewTimer(10 * time.Second)
-		defer t.Stop()
-		select {
-		case s.uploads <- struct{}{}:
-		case <-r.Context().Done():
-			return nil, r.Context().Err()
-		case <-t.C:
-			w.Header().Set("Retry-After", "30")
-			return nil, httpError{http.StatusServiceUnavailable, "ほかの人のアップロードを処理しています。ブラウザの「戻る」で入力画面に戻り、少し待ってからもう一度送信してください。"}
-		}
-	}
-	defer func() { <-s.uploads }()
-
-	if err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(15 * time.Minute)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+	rc, limit := http.NewResponseController(w), time.Now().Add(15*time.Minute)
+	if err := errors.Join(rc.SetReadDeadline(limit), rc.SetWriteDeadline(limit.Add(time.Minute))); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		return nil, err
 	}
 	maxFile := s.cfg.Storage.MaxUploadMB << 20
@@ -353,7 +362,7 @@ func (s *Server) receive(w http.ResponseWriter, r *http.Request) (_ *submission,
 			return nil, badRequest("入力項目が多すぎます。")
 		}
 		if part.FormName() == "pdf" {
-			if err := s.receiveFile(part, sub, maxFile); err != nil {
+			if err := s.receiveFile(r.Context(), part, sub, maxFile); err != nil {
 				return nil, err
 			}
 			continue
@@ -369,11 +378,38 @@ func (s *Server) receive(w http.ResponseWriter, r *http.Request) (_ *submission,
 	}
 }
 
-func (s *Server) receiveFile(part *multipart.Part, sub *submission, maxFile int64) error {
+// errUploadsBusy は、PDFの受付枠が空かなかったことを表す。
+var errUploadsBusy = httpError{http.StatusServiceUnavailable, "ほかの人のアップロードを処理しています。少し待ってから、PDFをもう一度選んで保存してください。"}
+
+// uploadSlot はPDFを受け取る枠を取る。同時に受け取る数を抑え、ディスクとメモリの負荷を一定にする。
+func (s *Server) uploadSlot(ctx context.Context) error {
+	t := time.NewTimer(10 * time.Second)
+	defer t.Stop()
+	select {
+	case s.uploads <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return errUploadsBusy
+	}
+}
+
+func (s *Server) receiveFile(ctx context.Context, part *multipart.Part, sub *submission, maxFile int64) error {
 	if part.FileName() == "" || sub.upload != nil {
 		_, err := io.Copy(io.Discard, part)
 		return uploadError(err)
 	}
+	err := s.uploadSlot(ctx)
+	if errors.Is(err, errUploadsBusy) {
+		sub.fileErr = err
+		_, err := io.Copy(io.Discard, part)
+		return uploadError(err)
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { <-s.uploads }()
 	up, err := s.lib.Receive(part, maxFile, uint64(s.cfg.Storage.MinFreeMB)<<20)
 	switch {
 	case err == nil:
@@ -404,11 +440,11 @@ func uploadError(err error) error {
 
 func (s *Server) renderForm(w http.ResponseWriter, r *http.Request, u *store.User, status int, d *store.Draft, f draftForm, errs []string) error {
 	ctx := r.Context()
-	cats, err := s.db.Taxonomy(ctx, u, "categories", true)
+	cats, err := s.usableTerms(ctx, u, "categories", d)
 	if err != nil {
 		return err
 	}
-	fields, err := s.db.Taxonomy(ctx, u, "fields", true)
+	fields, err := s.usableTerms(ctx, u, "fields", d)
 	if err != nil {
 		return err
 	}
@@ -577,9 +613,30 @@ func (s *Server) editDraft(w http.ResponseWriter, r *http.Request, u *store.User
 	return s.renderForm(w, r, u, http.StatusOK, d, formFromDraft(d, cites, related, access), nil)
 }
 
+// toPublished は、下書きがすでに公開されていて閲覧もできるなら、そのページへ転送する。
+// 公開ボタンの二度押しや、公開前に共有した下書きのURLを「見つかりません」にしないため。
+func (s *Server) toPublished(w http.ResponseWriter, r *http.Request, u *store.User) bool {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		return false
+	}
+	p, v, err := s.db.PaperOfVersion(r.Context(), id)
+	if err != nil || v.No == 0 {
+		return false
+	}
+	if _, err := s.db.Paper(r.Context(), u, p.PublicID); err != nil {
+		return false
+	}
+	http.Redirect(w, r, fmt.Sprintf("/abs/%sv%d", p.PublicID, v.No), http.StatusSeeOther)
+	return true
+}
+
 func (s *Server) draftPreview(w http.ResponseWriter, r *http.Request, u *store.User) error {
 	ctx := r.Context()
 	d, err := s.draftFromPath(r, u, false)
+	if errors.Is(err, store.ErrNotFound) && s.toPublished(w, r, u) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -597,6 +654,9 @@ func (s *Server) draftPreview(w http.ResponseWriter, r *http.Request, u *store.U
 	}
 	visibleCites, hidden := hiddenCount(cites)
 	visibleRelated, _ := hiddenCount(related)
+	if !d.CanEdit {
+		hidden = 0
+	}
 	s.render(w, r, u, http.StatusOK, "draft", cmpOr(d.Version.Title, "（無題の下書き）"), map[string]any{
 		"D": d, "V": d.Version, "P": d.Paper, "Missing": library.Missing(d), "Cites": visibleCites, "HiddenCites": hidden,
 		"Related": visibleRelated, "Access": access,
@@ -628,12 +688,15 @@ func (s *Server) carryOver(w http.ResponseWriter, r *http.Request, u *store.User
 }
 
 func (s *Server) publish(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	var id ident.ID
 	d, err := s.draftFromPath(r, u, true)
-	if err != nil {
-		return err
+	if err == nil {
+		rev, _ := strconv.ParseInt(formValue(w, r, "rev"), 10, 64)
+		id, err = s.lib.Publish(r.Context(), u, d.Version.ID, rev, s.clientIP(r))
 	}
-	rev, _ := strconv.ParseInt(formValue(w, r, "rev"), 10, 64)
-	id, err := s.lib.Publish(r.Context(), u, d.Version.ID, rev, s.clientIP(r))
+	if errors.Is(err, store.ErrNotFound) && s.toPublished(w, r, u) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -760,7 +823,7 @@ func (s *Server) saveAccess(w http.ResponseWriter, r *http.Request, u *store.Use
 		return err
 	}
 	raw := textnorm.Line(formValue(w, r, "access"))
-	vis, ids, errs, err := s.checkAccess(r.Context(), formValue(w, r, "visibility"), raw)
+	vis, ids, errs, err := s.checkAccess(r.Context(), p.ID, formValue(w, r, "visibility"), raw)
 	if err != nil {
 		return err
 	}
@@ -779,7 +842,8 @@ func (s *Server) setStatus(w http.ResponseWriter, r *http.Request, u *store.User
 	if err != nil {
 		return err
 	}
-	if err := s.lib.SetStatus(r.Context(), u, p.ID, formValue(w, r, "status"), s.clientIP(r)); err != nil {
+	version, _ := strconv.Atoi(formValue(w, r, "version"))
+	if err := s.lib.SetStatus(r.Context(), u, p.ID, version, formValue(w, r, "status"), s.clientIP(r)); err != nil {
 		return err
 	}
 	http.Redirect(w, r, "/abs/"+p.PublicID+"?done=saved", http.StatusSeeOther)

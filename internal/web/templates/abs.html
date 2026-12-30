@@ -32,7 +32,7 @@
     <section><h2>版の履歴</h2>
       <ol class="history">{{range .Data.History}}<li{{if eq .No $v.No}} aria-current="true"{{end}}><a class="docid" href="/abs/{{$p.PublicID}}v{{.No}}">v{{.No}}</a> <time datetime="{{iso .PublishedAt}}">{{datetime .PublishedAt}}</time> <span class="muted">{{size .File.Size}}</span>{{with .RevisionNote}}<p class="pre">{{.}}</p>{{end}}</li>{{end}}</ol>
     </section>
-    {{if $v.Tags}}<section><h2>キーワード</h2><p>{{range $v.Tags}}<a class="tag" href="/list/tag/{{.}}">{{.}}</a> {{end}}</p></section>{{end}}
+    {{if $v.Tags}}<section><h2>キーワード</h2><p>{{range $v.Tags}}<a class="tag" href="/list/tag/{{seg .}}">{{.}}</a> {{end}}</p></section>{{end}}
     {{if or $v.Repos $v.DOI}}<section><h2>外部リンク</h2><ul class="plain">{{range $v.Repos}}<li><a href="{{.}}" rel="noopener noreferrer" target="_blank">{{.}}</a></li>{{end}}{{with $v.DOI}}<li>DOI: <a href="https://doi.org/{{.}}" rel="noopener noreferrer" target="_blank">{{.}}</a></li>{{end}}</ul></section>{{end}}
     <section><h2>書誌</h2><dl class="facts">
       <dt>状態</dt><dd>{{if $p.Withdrawn}}取り下げ{{else}}{{status $v.Status}}{{end}}</dd>
@@ -50,7 +50,7 @@
       {{if not $p.Withdrawn}}<p><a href="/abs/{{$p.PublicID}}/withdraw">取り下げる</a></p>{{end}}
       {{if .User.IsAdmin}}
         {{if $p.Withdrawn}}<form method="post" action="/abs/{{$p.PublicID}}/reinstate"><button class="button">公開に戻す</button></form>
-        {{else if eq $v.No $p.Latest}}<form method="post" action="/abs/{{$p.PublicID}}/status" class="inline"><label><span class="label">最新版の状態</span><select name="status"><option value="preprint">未査読</option><option value="reviewed"{{if eq $v.Status "reviewed"}} selected{{end}}>レビュー済み</option><option value="accepted"{{if eq $v.Status "accepted"}} selected{{end}}>承認済み</option></select></label><button class="button">変更</button></form>{{end}}
+        {{else if eq $v.No $p.Latest}}<form method="post" action="/abs/{{$p.PublicID}}/status" class="inline"><input type="hidden" name="version" value="{{$v.No}}"><label><span class="label">最新版の状態</span><select name="status"><option value="preprint">未査読</option><option value="reviewed"{{if eq $v.Status "reviewed"}} selected{{end}}>レビュー済み</option><option value="accepted"{{if eq $v.Status "accepted"}} selected{{end}}>承認済み</option></select></label><button class="button">変更</button></form>{{end}}
         <p><a href="/admin/audit?target={{$p.PublicID}}">操作の記録</a></p>
       {{end}}
     </section>{{end}}

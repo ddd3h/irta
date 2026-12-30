@@ -44,7 +44,7 @@ func newPager(r *http.Request, current, total int) pager {
 		q := r.URL.Query()
 		q.Del("done")
 		q.Set("page", strconv.Itoa(n))
-		return r.URL.Path + "?" + q.Encode()
+		return r.URL.EscapedPath() + "?" + q.Encode()
 	}
 	if current > 1 {
 		p.Prev = link(current - 1)
@@ -297,6 +297,9 @@ func (s *Server) abs(w http.ResponseWriter, r *http.Request, u *store.User) erro
 		}
 	}
 	visibleCites, hidden := hiddenCount(cites)
+	if !canEdit {
+		hidden = 0 // 限定公開の文書があること自体を、読むだけの人には知らせない
+	}
 	src := s.source(p, v)
 	s.render(w, r, u, http.StatusOK, "abs", v.Title, map[string]any{
 		"P": p, "V": v, "FullID": src.FullID, "History": history, "Cites": visibleCites, "HiddenCites": hidden,
@@ -344,10 +347,8 @@ func (s *Server) pdf(w http.ResponseWriter, r *http.Request, u *store.User) erro
 	}
 	fullID := fmt.Sprintf("%sv%d", p.PublicID, v.No)
 	if p.Restricted() || p.Withdrawn() {
-		if r.Header.Get("Range") == "" { // ビューアの分割読み込みで記録が膨らまないようにする
-			if err := s.db.AuditNow(ctx, u.ID, "pdf.view", fullID, "", s.clientIP(r)); err != nil {
-				return err
-			}
+		if err := s.db.AuditOncePerHour(ctx, u.ID, "pdf.view", fullID, s.clientIP(r)); err != nil {
+			return err
 		}
 	}
 	return s.servePDF(w, r, v, fullID+".pdf")

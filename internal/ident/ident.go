@@ -39,6 +39,9 @@ func Parse(s string) (ID, bool) {
 // ParseLoose は利用者が貼り付けた表記（irta:2026.00001v1 や /abs/ のURL）からIDを読む。
 func ParseLoose(s string) (ID, bool) {
 	s = strings.TrimSpace(s)
+	if i := strings.IndexAny(s, "?#"); i >= 0 {
+		s = s[:i]
+	}
 	if i := strings.LastIndexAny(s, "/:"); i >= 0 {
 		s = s[i+1:]
 	}

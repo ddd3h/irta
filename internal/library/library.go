@@ -275,14 +275,20 @@ func (l *Library) Publish(ctx context.Context, u *store.User, versionID, rev int
 }
 
 // undoPlace は、DBが本当に確定していないと確かめられたときだけファイルを取り除く。
+// 同じ下書きの公開が並行していることがあるため、書き込みの順番を持ったまま確かめて消す。
 func (l *Library) undoPlace(ctx context.Context, versionID int64, id ident.ID) {
-	v, err := l.DB.VersionByID(ctx, versionID)
-	if err != nil || v.No != 0 {
-		slog.Error("公開に失敗しましたが、DBの状態を確かめられないためファイルを残します", "id", id.String(), "err", err)
-		return
-	}
-	if err := l.Files.UndoPlace(id); err != nil {
-		slog.Warn("公開に失敗した版のファイルを消せません", "id", id.String(), "err", err)
+	err := l.DB.Write(ctx, func(tx *sql.Tx) error {
+		v, err := store.VersionTx(ctx, tx, versionID)
+		if err != nil {
+			return err
+		}
+		if v.No != 0 {
+			return nil // 並行していた公開が成功した。ファイルはその版のもの
+		}
+		return l.Files.UndoPlace(id)
+	})
+	if err != nil {
+		slog.Error("公開に失敗した版のファイルを片付けられません。害はないので残します", "id", id.String(), "err", err)
 	}
 }
 
@@ -351,7 +357,8 @@ func (l *Library) Reinstate(ctx context.Context, u *store.User, paperID int64, i
 }
 
 // SetStatus は最新版の状態を変える。管理者だけができる。
-func (l *Library) SetStatus(ctx context.Context, u *store.User, paperID int64, status, ip string) error {
+// version は管理者が見ていた版。その後に改訂されていれば、読んでいない版を承認しないよう ErrConflict を返す。
+func (l *Library) SetStatus(ctx context.Context, u *store.User, paperID int64, version int, status, ip string) error {
 	if !u.IsAdmin() {
 		return ErrForbidden
 	}
@@ -364,6 +371,9 @@ func (l *Library) SetStatus(ctx context.Context, u *store.User, paperID int64, s
 		p, err := l.editablePaper(ctx, tx, u, paperID)
 		if err != nil {
 			return err
+		}
+		if p.Latest != version {
+			return store.ErrConflict
 		}
 		if err := store.SetStatus(ctx, tx, p.LatestVersionID, status); err != nil {
 			return err

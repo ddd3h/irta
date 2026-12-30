@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -498,18 +499,18 @@ func TestBackupRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	dest := t.TempDir()
-	r, err := archive.Backup(ctx, e.lib.DB, e.lib.Files, dest, 2)
+	r, err := archive.Backup(ctx, e.lib.DB, e.lib.Files, dest, 2, false)
 	if err != nil || r.Copied != 3 || r.Files != 5 {
 		t.Fatalf("%+v %v", r, err)
 	}
-	if _, err := archive.Backup(ctx, e.lib.DB, e.lib.Files, filepath.Join(e.dir, "backup"), 2); err == nil {
+	if _, err := archive.Backup(ctx, e.lib.DB, e.lib.Files, filepath.Join(e.dir, "backup"), 2, false); err == nil {
 		t.Error("データディレクトリの中へのバックアップを許した")
 	}
 	e.publish(u, input("控えの後の文書"))
 
 	to := filepath.Join(t.TempDir(), "restored")
-	if _, err := archive.Restore(ctx, dest, "", to); err != nil {
-		t.Fatal(err)
+	if r, err := archive.Restore(ctx, dest, "", to); err != nil || len(r.Bad) != 0 {
+		t.Fatal(r, err)
 	}
 	if _, err := archive.Restore(ctx, dest, "", to); err == nil {
 		t.Error("空でない場所への復元を許した")
@@ -524,13 +525,136 @@ func TestBackupRestore(t *testing.T) {
 		t.Errorf("復元後 %d件", total)
 	}
 
-	// 写しが壊れていたら、復元は失敗として知らせる。
+}
+
+func TestDamagedBackupCopy(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	u := e.user("yamada", "member")
+	e.publish(u, input("壊れる写し"))
+	e.publish(u, input("無事な写し"))
+	dest := t.TempDir()
+	if _, err := archive.Backup(ctx, e.lib.DB, e.lib.Files, dest, 5, false); err != nil {
+		t.Fatal(err)
+	}
 	victim := filepath.Join(dest, "files/documents/2026/00001/v1/2026.00001v1.pdf")
 	b, _ := os.ReadFile(victim)
 	b[len(b)/2] ^= 1
 	os.WriteFile(victim, b, 0o640)
-	if _, err := archive.Restore(ctx, dest, "", filepath.Join(t.TempDir(), "x")); err == nil {
-		t.Error("壊れた写しを復元した")
+
+	// 1つ壊れていても、DBと残りは戻し、壊れたものを名指しする。
+	to := filepath.Join(t.TempDir(), "x")
+	r, err := archive.Restore(ctx, dest, "", to)
+	if err != nil || len(r.Bad) != 1 || !strings.Contains(r.Bad[0], "2026.00001v1.pdf") {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if _, err := os.Stat(filepath.Join(to, "documents/2026/00002/v1/2026.00002v1.pdf")); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Stat(archive.DatabasePath(to)); err != nil {
+		t.Error(err)
+	}
+
+	// 次の確認で見つけて写し直す。壊れた方も消さずに残す。
+	res, err := archive.Backup(ctx, e.lib.DB, e.lib.Files, dest, 5, true)
+	if err != nil || len(res.SetAside) != 1 || res.Copied != 1 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if _, err := os.Stat(res.SetAside[0]); err != nil {
+		t.Error(err)
+	}
+	if r, err := archive.Restore(ctx, dest, "", filepath.Join(t.TempDir(), "y")); err != nil || len(r.Bad) != 0 {
+		t.Errorf("写し直した後の復元: %+v %v", r, err)
+	}
+}
+
+// 古い世代を戻しても、その後に発行済みのIDを再利用せず、写しに残る文書も失わない。
+func TestRestoreOldGenerationKeepsLaterIDs(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	u := e.user("yamada", "member")
+	e.publish(u, input("A"))
+	dest := t.TempDir()
+	first, err := archive.Backup(ctx, e.lib.DB, e.lib.Files, dest, 5, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.publish(u, input("B"))
+	second, err := archive.Backup(ctx, e.lib.DB, e.lib.Files, dest, 5, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	to := filepath.Join(t.TempDir(), "old")
+	r, err := archive.Restore(ctx, dest, first.Snapshot, to)
+	if err != nil || r.LastSeq[2026] != 2 {
+		t.Fatalf("%+v %v", r, err)
+	}
+	back := &env{T: t, dir: to, now: e.now}
+	back.open()
+	defer back.close()
+	if p, _ := back.publish(u, input("C")); p.PublicID != "2026.00003" {
+		t.Errorf("発行済みのIDを再利用した: %s", p.PublicID)
+	}
+	if _, err := archive.Backup(ctx, back.lib.DB, back.lib.Files, dest, 5, false); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := archive.Restore(ctx, dest, second.Snapshot, filepath.Join(t.TempDir(), "b")); err != nil || len(r.Bad) != 0 {
+		t.Errorf("Bが失われた: %+v %v", r, err)
+	}
+}
+
+// 採番の手当てをすり抜けて同じIDの別文書ができても、以前の写しは上書きしない。
+func TestBackupNeverOverwritesDifferentDocument(t *testing.T) {
+	t.Parallel()
+	dest := t.TempDir()
+	for _, title := range []string{"先にあった文書", "同じIDの別の文書"} {
+		e := newEnv(t)
+		e.publish(e.user("yamada", "member"), input(title))
+		res, err := archive.Backup(ctx, e.lib.DB, e.lib.Files, dest, 5, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if title == "同じIDの別の文書" && len(res.SetAside) != 2 { // PDFと書誌情報
+			t.Errorf("以前の写しを残していない: %+v", res)
+		}
+	}
+}
+
+// 失敗した公開の後始末が、並行して成功した公開のファイルを消さない。
+func TestConcurrentPublishOfSameDraft(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	u := e.user("yamada", "member")
+	for i := range 30 {
+		id, err := e.lib.NewDraft(ctx, u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		up, err := e.lib.Files.Receive(bytes.NewReader(devdata.PDF("x", "", 0)), 1<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, _ := e.lib.DB.Draft(ctx, u, id)
+		if err := errors.Join(e.lib.Save(ctx, u, id, d.Version.Rev, input(fmt.Sprint("二度押し", i))), e.lib.AttachUpload(ctx, u, id, up, "x.pdf")); err != nil {
+			t.Fatal(err)
+		}
+		d, _ = e.lib.DB.Draft(ctx, u, id)
+		var ok atomic.Int32
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() {
+				if _, err := e.lib.Publish(ctx, u, id, d.Version.Rev, ""); err == nil {
+					ok.Add(1)
+				}
+			})
+		}
+		wg.Wait()
+		if ok.Load() != 1 {
+			t.Fatalf("%d回公開された", ok.Load())
+		}
+	}
+	if p := e.problems(); len(p) > 0 {
+		t.Error(p)
 	}
 }
 
@@ -541,10 +665,9 @@ func TestBackupPrunesOnlyDatabases(t *testing.T) {
 	e.publish(u, input("残る文書"))
 	dest := t.TempDir()
 	for range 3 {
-		if _, err := archive.Backup(ctx, e.lib.DB, e.lib.Files, dest, 2); err != nil {
+		if _, err := archive.Backup(ctx, e.lib.DB, e.lib.Files, dest, 2, false); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(1100 * time.Millisecond) // 世代の名前は秒単位
 	}
 	names, _ := archive.Snapshots(dest)
 	if len(names) != 2 {

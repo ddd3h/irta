@@ -11,10 +11,12 @@ package archive
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"io/fs"
 	"os"
@@ -25,6 +27,7 @@ import (
 	"time"
 
 	"github.com/ddd3h/irta/internal/files"
+	"github.com/ddd3h/irta/internal/ident"
 	"github.com/ddd3h/irta/internal/store"
 )
 
@@ -52,12 +55,18 @@ type Result struct {
 	Snapshot string
 	Files    int
 	Copied   int
+	Checked  int
 	Removed  int
 	Skipped  int
+	SetAside []string // 記録と中身が違ったため、名前を変えて残した以前の写し
 }
 
 // Backup は稼働中のデータの整合が取れた写しを dest に作る。keep は残す世代数。
-func Backup(ctx context.Context, db *store.Store, fsys *files.Store, dest string, keep int) (*Result, error) {
+//
+// 公開済みのファイルは全世代で1つの写しを共有するため、写しが壊れると全世代に響く。
+// そこで以前の写しも読み直してハッシュを確かめる。毎回すべてを読むと重いので、1週間で一巡する。
+// full なら、その回ですべて確かめる。
+func Backup(ctx context.Context, db *store.Store, fsys *files.Store, dest string, keep int, full bool) (*Result, error) {
 	dest, err := filepath.Abs(dest)
 	if err != nil {
 		return nil, err
@@ -74,13 +83,25 @@ func Backup(ctx context.Context, db *store.Store, fsys *files.Store, dest string
 	}
 	defer unlock()
 
-	now := time.Now().UTC()
-	name := now.Format("20060102T150405Z")
-	final := filepath.Join(dest, "snapshots", name)
-	partial := final + ".partial"
-	if _, err := os.Lstat(final); err == nil {
-		return nil, fmt.Errorf("同じ時刻のバックアップがあります: %s", name)
+	// 世代の名前は秒単位。続けて実行されたときは、次の秒を待つ。
+	var now time.Time
+	var name, final string
+	for {
+		now = time.Now().UTC()
+		name = now.Format("20060102T150405Z")
+		final = filepath.Join(dest, "snapshots", name)
+		if _, err := os.Lstat(final); errors.Is(err, fs.ErrNotExist) {
+			break
+		} else if err != nil {
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
 	}
+	partial := final + ".partial"
 	if err := os.RemoveAll(partial); err != nil {
 		return nil, err
 	}
@@ -103,9 +124,20 @@ func Backup(ctx context.Context, db *store.Store, fsys *files.Store, dest string
 
 	m := Manifest{Schema: manifestSchema, CreatedAt: now}
 	res := &Result{Snapshot: name}
-	root := filepath.Join(dest, "files")
+	mir := &mirror{fsys: fsys, root: filepath.Join(dest, "files"), stamp: name, res: res, full: full, day: uint32(now.Unix()/86400) % 7, last: map[string]string{}}
+	if names, err := Snapshots(dest); err != nil {
+		return nil, err
+	} else if len(names) > 0 {
+		prev, err := readManifest(dest, names[len(names)-1])
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range prev.Files {
+			mir.last[f.Path] = f.SHA256
+		}
+	}
 	err = snap.FileRecords(ctx, func(f store.FileRecord) error {
-		copied, err := copyIn(fsys, f.Path, root, f.Size, f.SHA256)
+		copied, err := mir.copyIn(f.Path, f.Size, f.SHA256)
 		if f.No == 0 && errors.Is(err, fs.ErrNotExist) {
 			m.SkippedDrafts = append(m.SkippedDrafts, f.Path)
 			return nil
@@ -125,7 +157,7 @@ func Backup(ctx context.Context, db *store.Store, fsys *files.Store, dest string
 		if err != nil {
 			return fmt.Errorf("%s: %w", side, err)
 		}
-		if _, err := copyIn(fsys, side, root, size, sum); err != nil {
+		if _, err := mir.copyIn(side, size, sum); err != nil {
 			return fmt.Errorf("%s: %w", side, err)
 		}
 		m.Files = append(m.Files, Entry{side, size, sum})
@@ -168,20 +200,56 @@ func lock(path string) (func(), error) {
 	return func() { f.Close() }, nil
 }
 
-// copyIn はデータディレクトリのファイルを root の下へ写す。写しながらハッシュを確かめ、
-// 記録と違えば失敗にする。壊れたファイルで正しい写しを上書きすることはない。
-func copyIn(fsys *files.Store, name, root string, size int64, sum string) (bool, error) {
-	dst := filepath.Join(root, filepath.FromSlash(name))
-	if st, err := os.Stat(dst); err == nil && st.Size() == size {
-		return false, nil
-	}
-	src, err := fsys.Open(name)
-	if err != nil {
+// mirror はバックアップ先の files/ の下を、データディレクトリに合わせる。
+type mirror struct {
+	fsys  *files.Store
+	root  string
+	stamp string
+	res   *Result
+	full  bool
+	day   uint32
+	last  map[string]string // 前回の一覧にあるファイルのSHA-256
+}
+
+// copyIn はデータディレクトリのファイルを写す。写しながらハッシュを確かめ、記録と違えば失敗にする。
+// 以前の写しの中身が違うときは、壊れたのか別の文書なのかを機械では決められないため、名前を変えて残す。
+func (m *mirror) copyIn(name string, size int64, sum string) (bool, error) {
+	dst := filepath.Join(m.root, filepath.FromSlash(name))
+	st, err := os.Stat(dst)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return false, err
 	}
+	if err == nil {
+		same := st.Size() == size
+		if same && (m.full || m.last[name] != sum || crc32.ChecksumIEEE([]byte(name))%7 == m.day) {
+			_, got, err := sumFile(dst)
+			if err != nil {
+				return false, err
+			}
+			same = got == sum
+			m.res.Checked++
+		}
+		if same {
+			return false, nil
+		}
+	}
+	src, openErr := m.fsys.Open(name)
+	if openErr != nil {
+		return false, openErr
+	}
 	defer src.Close()
+	if err == nil {
+		aside := dst + ".differs-" + m.stamp
+		if err := os.Rename(dst, aside); err != nil {
+			return false, err
+		}
+		m.res.SetAside = append(m.res.SetAside, aside)
+	}
 	return true, copyChecked(src, dst, size, sum)
 }
+
+// errDamaged は、ファイルの中身が記録と違うことを表す。
+var errDamaged = errors.New("記録されたSHA-256と一致しません。ファイルが壊れている可能性があります")
 
 func copyChecked(src io.Reader, dst string, size int64, sum string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
@@ -199,7 +267,7 @@ func copyChecked(src io.Reader, dst string, size int64, sum string) error {
 		return err
 	}
 	if n != size || hex.EncodeToString(h.Sum(nil)) != sum {
-		return errors.New("記録されたSHA-256と一致しません。ファイルが壊れている可能性があります")
+		return errDamaged
 	}
 	if err := os.Rename(tmp, dst); err != nil {
 		return err
@@ -305,8 +373,16 @@ func prune(dest string, keep int) (int, error) {
 	return len(old), nil
 }
 
+// Restored は復元の結果。
+type Restored struct {
+	Manifest *Manifest
+	Bad      []string    // 写しがない、または壊れていて戻せなかったファイル
+	LastSeq  map[int]int // 写しに残っている、年ごとの最後の通し番号
+}
+
 // Restore はバックアップを空のディレクトリに戻し、全ファイルのハッシュを確かめる。
-func Restore(ctx context.Context, src, name, dataDir string) (*Manifest, error) {
+// 一部の写しが壊れていても、残りとDBは戻し、戻せなかったものを Bad で知らせる。
+func Restore(ctx context.Context, src, name, dataDir string) (*Restored, error) {
 	if name == "" {
 		names, err := Snapshots(src)
 		if err != nil {
@@ -329,6 +405,7 @@ func Restore(ctx context.Context, src, name, dataDir string) (*Manifest, error) 
 	if err != nil {
 		return nil, err
 	}
+	res := &Restored{Manifest: m}
 	put := func(from, to string, e Entry) error {
 		f, err := os.Open(from)
 		if err != nil {
@@ -344,7 +421,9 @@ func Restore(ctx context.Context, src, name, dataDir string) (*Manifest, error) 
 		if !filepath.IsLocal(filepath.FromSlash(e.Path)) {
 			return nil, fmt.Errorf("一覧に不正なパスがあります: %q", e.Path)
 		}
-		if err := put(filepath.Join(src, "files", filepath.FromSlash(e.Path)), filepath.Join(dataDir, filepath.FromSlash(e.Path)), e); err != nil {
+		if err := put(filepath.Join(src, "files", filepath.FromSlash(e.Path)), filepath.Join(dataDir, filepath.FromSlash(e.Path)), e); errors.Is(err, errDamaged) || errors.Is(err, fs.ErrNotExist) {
+			res.Bad = append(res.Bad, e.Path)
+		} else if err != nil {
 			return nil, err
 		}
 	}
@@ -353,7 +432,37 @@ func Restore(ctx context.Context, src, name, dataDir string) (*Manifest, error) 
 	if err := put(filepath.Join(src, "snapshots", name, "papers.db"), db, m.Database); err != nil {
 		return nil, err
 	}
-	return m, os.Chmod(db, 0o600)
+	if err := os.Chmod(db, 0o600); err != nil {
+		return nil, err
+	}
+	return res, advance(ctx, src, db, res)
+}
+
+// advance は、戻したDBの採番を、写しに残っている最後の番号より先へ進める。
+// 古い世代を戻すと採番も巻き戻り、その後に発行したIDをもう一度発行してしまうため。
+func advance(ctx context.Context, src, dbPath string, res *Restored) error {
+	res.LastSeq = map[int]int{}
+	dirs, err := filepath.Glob(filepath.Join(src, "files", "documents", "[0-9][0-9][0-9][0-9]", "*"))
+	if err != nil {
+		return err
+	}
+	for _, d := range dirs {
+		if id, ok := ident.Parse(filepath.Base(filepath.Dir(d)) + "." + filepath.Base(d)); ok {
+			res.LastSeq[id.Year] = max(res.LastSeq[id.Year], id.Seq)
+		}
+	}
+	db, err := store.Open(ctx, dbPath)
+	if err != nil {
+		return err
+	}
+	return errors.Join(db.Write(ctx, func(tx *sql.Tx) error {
+		for year, seq := range res.LastSeq {
+			if err := store.AdvanceSeq(ctx, tx, year, seq); err != nil {
+				return err
+			}
+		}
+		return nil
+	}), db.Close())
 }
 
 // Verify はDBの記録とディスク上のファイルを突き合わせ、問題を fn に渡す。

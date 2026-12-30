@@ -4,8 +4,6 @@ import { logAudit } from '@/lib/audit';
 import { prisma } from '@/lib/db';
 import { isIrtaNonce, signIrtaAssertion } from '@/lib/irta-sso';
 
-export const dynamic = 'force-dynamic';
-
 const text = (body: string, status: number) =>
   new NextResponse(body, { status, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } });
 

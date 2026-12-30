@@ -93,26 +93,31 @@ func CreateUser(ctx context.Context, tx *sql.Tx, u *User) error {
 	return err
 }
 
-// UpdateUser は利用者の情報を保存する。有効な管理者がいなくなる変更は拒否する。
-func UpdateUser(ctx context.Context, tx *sql.Tx, u *User) error {
-	const countAdmins = "SELECT count(*) FROM users WHERE role = 'admin' AND state = 'active'"
-	var before, after int
-	if err := tx.QueryRowContext(ctx, countAdmins).Scan(&before); err != nil {
-		return err
-	}
-	_, err := tx.ExecContext(ctx, `UPDATE users SET display_name = ?, affiliation = ?, role = ?, state = ?,
-		password_hash = ?, must_change_password = ?, external_id = nullif(?, '') WHERE id = ?`,
-		u.DisplayName, u.Affiliation, u.Role, u.State, u.PasswordHash, u.MustChange, u.ExternalID, u.ID)
+// ModifyUser は利用者を読み直し、change で変えた項目を保存する。読み直しから保存までは1つの
+// トランザクションなので、同時に行われた権限の変更を、古い値で上書きすることがない。
+// 有効な管理者がいなくなる変更は拒否する。
+func ModifyUser(ctx context.Context, tx *sql.Tx, id int64, change func(*User) error) error {
+	u, err := scanUser(tx.QueryRowContext(ctx, "SELECT "+userCols+" FROM users u WHERE u.id = ?", id))
 	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
-			return ErrConflict
-		}
 		return err
 	}
-	if err := tx.QueryRowContext(ctx, countAdmins).Scan(&after); err != nil {
+	wasAdmin := u.IsAdmin() && u.State == "active"
+	if err := change(u); err != nil {
 		return err
 	}
-	if before > 0 && after == 0 {
+	if _, err := tx.ExecContext(ctx, `UPDATE users SET display_name = ?, affiliation = ?, role = ?, state = ?,
+		password_hash = ?, must_change_password = ? WHERE id = ?`,
+		u.DisplayName, u.Affiliation, u.Role, u.State, u.PasswordHash, u.MustChange, id); err != nil {
+		return err
+	}
+	if !wasAdmin {
+		return nil
+	}
+	var admins int
+	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM users WHERE role = 'admin' AND state = 'active'").Scan(&admins); err != nil {
+		return err
+	}
+	if admins == 0 {
 		return errors.New("有効な管理者が1人もいなくなるため、変更できません")
 	}
 	return nil
@@ -191,6 +196,17 @@ func Audit(ctx context.Context, tx *sql.Tx, userID int64, action, target, detail
 // AuditNow は単独の書き込みとして監査ログを残す。
 func (s *Store) AuditNow(ctx context.Context, userID int64, action, target, detail, ip string) error {
 	return s.Write(ctx, func(tx *sql.Tx) error { return Audit(ctx, tx, userID, action, target, detail, ip) })
+}
+
+// AuditOncePerHour は、同じ人の同じ操作を1時間に1回だけ記録する。PDFビューアの分割読み込みで記録が膨らむのを防ぐ。
+func (s *Store) AuditOncePerHour(ctx context.Context, userID int64, action, target, ip string) error {
+	var n int
+	err := s.r.QueryRowContext(ctx, "SELECT count(*) FROM audit_log WHERE target = ? AND user_id = ? AND action = ? AND at > ?",
+		target, userID, action, FormatTime(time.Now().Add(-time.Hour))).Scan(&n)
+	if err != nil || n > 0 {
+		return err
+	}
+	return s.AuditNow(ctx, userID, action, target, "", ip)
 }
 
 func (s *Store) AuditLog(ctx context.Context, target string, limit, offset int) ([]AuditEntry, int, error) {

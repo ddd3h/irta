@@ -73,7 +73,7 @@ func (s *Server) adminAddUser(w http.ResponseWriter, r *http.Request, u *store.U
 	}
 	pw := auth.NewToken()
 	var err error
-	if n.PasswordHash, err = auth.HashPassword(pw); err != nil {
+	if n.PasswordHash, err = auth.HashPassword(ctx, pw); err != nil {
 		return err
 	}
 	err = s.db.Write(ctx, func(tx *sql.Tx) error {
@@ -112,9 +112,11 @@ func (s *Server) adminSaveUser(w http.ResponseWriter, r *http.Request, u *store.
 	if t.ID == u.ID && (role != "admin" || state != "active") {
 		return s.renderUsers(w, r, u, http.StatusUnprocessableEntity, "自分自身の管理者権限を外したり、自分を停止したりすることはできません。", "", "")
 	}
-	t.Role, t.State = role, state
 	if err := s.db.Write(ctx, func(tx *sql.Tx) error {
-		if err := store.UpdateUser(ctx, tx, t); err != nil {
+		if err := store.ModifyUser(ctx, tx, t.ID, func(x *store.User) error {
+			x.Role, x.State = role, state
+			return nil
+		}); err != nil {
 			return err
 		}
 		if state != "active" {
@@ -140,12 +142,15 @@ func (s *Server) adminResetPassword(w http.ResponseWriter, r *http.Request, u *s
 		return badRequest("この利用者は共有メールでログインするため、パスワードがありません。")
 	}
 	pw := auth.NewToken()
-	if t.PasswordHash, err = auth.HashPassword(pw); err != nil {
+	hash, err := auth.HashPassword(ctx, pw)
+	if err != nil {
 		return err
 	}
-	t.MustChange = true
 	if err := s.db.Write(ctx, func(tx *sql.Tx) error {
-		if err := store.UpdateUser(ctx, tx, t); err != nil {
+		if err := store.ModifyUser(ctx, tx, t.ID, func(x *store.User) error {
+			x.PasswordHash, x.MustChange = hash, true
+			return nil
+		}); err != nil {
 			return err
 		}
 		if err := store.DeleteUserSessions(ctx, tx, t.ID, ""); err != nil {

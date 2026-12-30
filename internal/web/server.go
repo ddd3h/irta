@@ -368,6 +368,10 @@ func statusOf(err error) (int, string) {
 		return http.StatusUnprocessableEntity, files.ErrNotPDF.Error()
 	case errors.Is(err, files.ErrNoSpace):
 		return http.StatusInsufficientStorage, "サーバーの空き容量が足りないため、PDFを受け取れません。管理者に連絡してください。"
+	case errors.Is(err, auth.ErrBusy):
+		return http.StatusServiceUnavailable, "ログインが混み合っています。少し待ってからもう一度試してください。"
+	case store.IsFull(err):
+		return http.StatusInsufficientStorage, "サーバーの空き容量が足りないため、保存できませんでした。管理者に連絡してください。"
 	}
 	return 0, ""
 }

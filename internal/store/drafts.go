@@ -45,7 +45,9 @@ type Draft struct {
 const draftEditable = `(p.owner_id = ? OR v.submitter_id = ?
 	OR EXISTS (SELECT 1 FROM version_authors a WHERE a.version_id IN (v.id, p.latest_version_id) AND a.user_id = ?))`
 
-const draftReadable = `(` + draftEditable + ` OR EXISTS (SELECT 1 FROM paper_access ac WHERE ac.paper_id = p.id AND ac.user_id = ?))`
+// 公開後の閲覧者は管理者も変えられるので、管理者が自分を加えて改訂の下書きを読むことは防ぐ。
+const draftReadable = `(` + draftEditable + ` OR EXISTS (SELECT 1 FROM paper_access ac JOIN users x ON x.id = ac.user_id
+	WHERE ac.paper_id = p.id AND ac.user_id = ? AND (p.public_id IS NULL OR x.role <> 'admin')))`
 
 // DraftTx は下書きを権限つきで読む。見る権限がなければ ErrNotFound。
 func DraftTx(ctx context.Context, q querier, u *User, versionID int64) (*Draft, error) {

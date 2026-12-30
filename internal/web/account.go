@@ -45,15 +45,13 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
 		name = name[:64]
 	}
 	// 1人の利用者と1つの接続元の両方で数える。片方だけだと、もう片方を変えながら試せてしまう。
-	for _, l := range []struct {
-		key string
-		max int
-	}{{"user-ip:" + name + "|" + ip, 5}, {"user:" + name, 30}, {"ip:" + ip, 30}} {
-		if wait, blocked := s.limiter.Blocked(l.key, l.max); blocked {
-			w.Header().Set("Retry-After", fmt.Sprint(int(wait.Seconds())+1))
-			s.renderLogin(w, r, http.StatusTooManyRequests, next, name, fmt.Sprintf("失敗が続いたため、ログインを一時的に止めています。%d分ほど待ってから試してください。", int(math.Ceil(wait.Minutes()))))
-			return nil
-		}
+	// 利用者ごとの上限は接続元ごとより大きくし、1か所からの連続した失敗で本人を締め出せないようにする。
+	from := auth.ClientKey(ip)
+	attempt := []auth.Limit{{Key: "user-ip:" + name + "|" + from, Max: 5}, {Key: "user:" + name, Max: 100}, {Key: "ip:" + from, Max: 30}}
+	if wait, ok := s.limiter.Take(attempt...); !ok {
+		w.Header().Set("Retry-After", fmt.Sprint(int(wait.Seconds())+1))
+		s.renderLogin(w, r, http.StatusTooManyRequests, next, name, fmt.Sprintf("失敗が続いたため、ログインを一時的に止めています。%d分ほど待ってから試してください。", int(math.Ceil(wait.Minutes()))))
+		return nil
 	}
 	u, err := s.db.UserByName(ctx, name)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -63,10 +61,12 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
 	if u != nil {
 		hash = u.PasswordHash
 	}
-	if !auth.VerifyPassword(hash, formValue(w, r, "password")) || u.State != "active" {
-		for _, k := range []string{"user-ip:" + name + "|" + ip, "user:" + name, "ip:" + ip} {
-			s.limiter.Fail(k)
-		}
+	match, err := auth.VerifyPassword(ctx, hash, formValue(w, r, "password"))
+	if err != nil {
+		s.limiter.Refund(attempt...)
+		return err
+	}
+	if !match || u.State != "active" {
 		var uid int64
 		if u != nil {
 			uid = u.ID
@@ -78,7 +78,8 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
 		s.renderLogin(w, r, http.StatusUnauthorized, next, name, "ユーザー名またはパスワードが違います。")
 		return nil
 	}
-	s.limiter.Reset("user-ip:" + name + "|" + ip)
+	s.limiter.Refund(attempt...)
+	s.limiter.Reset(attempt[0].Key)
 	return s.startSession(w, r, u, "password", next)
 }
 
@@ -231,8 +232,13 @@ func (s *Server) saveAccount(w http.ResponseWriter, r *http.Request, u *store.Us
 		s.renderAccount(w, r, u, http.StatusUnprocessableEntity, "表示名（100文字以内）を入力してください。所属は200文字以内です。")
 		return nil
 	}
-	u.DisplayName, u.Affiliation = name, aff
-	if err := s.db.Write(r.Context(), func(tx *sql.Tx) error { return store.UpdateUser(r.Context(), tx, u) }); err != nil {
+	ctx := r.Context()
+	if err := s.db.Write(ctx, func(tx *sql.Tx) error {
+		return store.ModifyUser(ctx, tx, u.ID, func(x *store.User) error {
+			x.DisplayName, x.Affiliation = name, aff
+			return nil
+		})
+	}); err != nil {
 		return err
 	}
 	http.Redirect(w, r, "/account?done=saved", http.StatusSeeOther)
@@ -243,13 +249,19 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request, u *store
 	if u.PasswordHash == "" {
 		return store.ErrNotFound // 共有メールでログインする人は、irtaにパスワードを持たない
 	}
-	ctx, key := r.Context(), fmt.Sprintf("change:%d", u.ID)
-	if _, blocked := s.limiter.Blocked(key, 5); blocked {
+	ctx, attempt := r.Context(), auth.Limit{Key: fmt.Sprintf("change:%d", u.ID), Max: 5}
+	if _, ok := s.limiter.Take(attempt); !ok {
 		s.renderAccount(w, r, u, http.StatusTooManyRequests, "失敗が続いたため、しばらく変更できません。")
 		return nil
 	}
-	if !auth.VerifyPassword(u.PasswordHash, formValue(w, r, "current")) {
-		s.limiter.Fail(key)
+	match, err := auth.VerifyPassword(ctx, u.PasswordHash, formValue(w, r, "current"))
+	if err != nil {
+		s.limiter.Refund(attempt)
+		return err
+	}
+	if match {
+		s.limiter.Reset(attempt.Key)
+	} else {
 		s.renderAccount(w, r, u, http.StatusUnprocessableEntity, "現在のパスワードが違います。")
 		return nil
 	}
@@ -262,18 +274,26 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request, u *store
 		s.renderAccount(w, r, u, http.StatusUnprocessableEntity, "現在とは違うパスワードにしてください。")
 		return nil
 	}
-	hash, err := auth.HashPassword(pw)
-	if err != nil {
+	if err := auth.CheckPasswordRules(pw); err != nil {
 		s.renderAccount(w, r, u, http.StatusUnprocessableEntity, err.Error()+"。")
 		return nil
+	}
+	hash, err := auth.HashPassword(ctx, pw)
+	if err != nil {
+		return err
 	}
 	_, session, err := s.currentUser(r)
 	if err != nil {
 		return err
 	}
-	u.PasswordHash, u.MustChange = hash, false
 	if err := s.db.Write(ctx, func(tx *sql.Tx) error {
-		if err := store.UpdateUser(ctx, tx, u); err != nil {
+		if err := store.ModifyUser(ctx, tx, u.ID, func(x *store.User) error {
+			if x.PasswordHash != u.PasswordHash {
+				return store.ErrConflict // 計算している間に、管理者が仮パスワードを発行した
+			}
+			x.PasswordHash, x.MustChange = hash, false
+			return nil
+		}); err != nil {
 			return err
 		}
 		if err := store.DeleteUserSessions(ctx, tx, u.ID, session); err != nil {

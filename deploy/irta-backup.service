@@ -1,0 +1,35 @@
+[Unit]
+Description=irta backup
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=irta
+Group=irta
+EnvironmentFile=/etc/irta/environment
+ExecStart=/opt/irta/current/deploy/backup.sh
+TimeoutStartSec=2h
+
+# 夜間でも、同居するサービスの邪魔をしない
+Nice=15
+IOSchedulingClass=idle
+CPUQuota=50%
+MemoryHigh=48M
+MemoryMax=96M
+OOMScoreAdjust=500
+
+UMask=0027
+ProtectSystem=strict
+# 別サーバーへ送るときの鍵は /var/lib/irta/.ssh に置く
+ReadWritePaths=/var/lib/irta /var/backups/irta
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes

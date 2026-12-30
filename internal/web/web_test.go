@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
+	"html"
 	"io"
 	"log/slog"
 	"mime/multipart"
@@ -19,6 +20,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,7 +40,7 @@ var testHash string
 func TestMain(m *testing.M) {
 	slog.SetDefault(slog.New(slog.DiscardHandler))
 	auth.Cost = 4
-	testHash, _ = auth.HashPassword(testPassword)
+	testHash, _ = auth.HashPassword(context.Background(), testPassword)
 	os.Exit(m.Run())
 }
 
@@ -94,6 +96,15 @@ func (s *site) user(name, role string) *store.User {
 		s.Fatal(err)
 	}
 	return u
+}
+
+func (s *site) modify(u *store.User, f func(*store.User)) {
+	s.Helper()
+	if err := s.lib.DB.Write(s.Context(), func(tx *sql.Tx) error {
+		return store.ModifyUser(s.Context(), tx, u.ID, func(x *store.User) error { f(x); return nil })
+	}); err != nil {
+		s.Fatal(err)
+	}
 }
 
 // client はブラウザ1つ分。転送は自動で追わない。
@@ -554,12 +565,7 @@ func TestLoginLimitsAndSessions(t *testing.T) {
 	want(t, "変更した端末", a.get("/"), 200)
 	want(t, "ほかの端末は切れる", b.get("/"), 303)
 
-	fresh, _ := s.lib.DB.UserByID(t.Context(), u.ID)
-	fresh.State = "disabled"
-	s.user("boss", "admin")
-	if err := s.lib.DB.Write(t.Context(), func(tx *sql.Tx) error { return store.UpdateUser(t.Context(), tx, fresh) }); err != nil {
-		t.Fatal(err)
-	}
+	s.modify(u, func(x *store.User) { x.State = "disabled" })
 	want(t, "停止された利用者", a.get("/"), 303)
 }
 
@@ -611,10 +617,10 @@ func TestAdmin(t *testing.T) {
 	want(t, "重複した種別", boss.post("/admin/terms/categories", url.Values{"slug": {"proposal-x"}, "name": {"x"}, "active": {"1"}}), 409)
 
 	path := member.submit(form("状態を変える文書"), devdata.PDF("x", "", 0))
-	want(t, "一般の人の承認", member.post(path+"/status", url.Values{"status": {"accepted"}}), 404)
-	want(t, "管理者の承認", boss.post(path+"/status", url.Values{"status": {"accepted"}}), 303)
+	want(t, "一般の人の承認", member.post(path+"/status", url.Values{"status": {"accepted"}, "version": {"1"}}), 404)
+	want(t, "管理者の承認", boss.post(path+"/status", url.Values{"status": {"accepted"}, "version": {"1"}}), 303)
 	want(t, "承認後", member.get(path), 200, "承認済み")
-	want(t, "知らない状態", boss.post(path+"/status", url.Values{"status": {"draft"}}), 400)
+	want(t, "知らない状態", boss.post(path+"/status", url.Values{"status": {"draft"}, "version": {"1"}}), 400)
 }
 
 func TestCitationsAndAuthors(t *testing.T) {
@@ -715,3 +721,229 @@ func (s *syncBuffer) Write(p []byte) (int, error) {
 	return s.b.Write(p)
 }
 func (s *syncBuffer) String() string { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
+
+// 送信の途中で権限を外された管理者が、残りを送っても元に戻らない。
+func TestStaleRequestCannotRestoreRole(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	s.user("root", "admin")
+	m := s.user("mallory", "admin")
+	c := s.login("mallory")
+	pr, pw := io.Pipe()
+	req, _ := http.NewRequest("POST", s.ts.URL+"/account", pr)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	done := make(chan struct{})
+	go func() { defer close(done); c.do(req) }()
+	io.WriteString(pw, "display_name=mallory")
+	time.Sleep(100 * time.Millisecond) // ここまでに利用者の読み込みは済んでいる
+	s.modify(m, func(x *store.User) { x.Role, x.State = "member", "disabled" })
+	io.WriteString(pw, "2")
+	pw.Close()
+	<-done
+	if got, _ := s.lib.DB.UserByID(t.Context(), m.ID); got.Role != "member" || got.State != "disabled" {
+		t.Errorf("権限が戻った: %s %s", got.Role, got.State)
+	}
+}
+
+func TestParallelLoginGuesses(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	s.user("yamada", "member")
+	var tried atomic.Int32
+	var wg sync.WaitGroup
+	for range 40 {
+		wg.Go(func() {
+			if s.browser().post("/login", url.Values{"username": {"yamada"}, "password": {"wrong"}}).status == 401 {
+				tried.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if tried.Load() != 5 {
+		t.Errorf("%d回まで照合した", tried.Load())
+	}
+}
+
+func TestStatusAppliesOnlyToTheVersionSeen(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	s.user("owner", "member")
+	s.user("boss", "admin")
+	owner, boss := s.login("owner"), s.login("boss")
+	v1 := owner.submit(form("最初の版"), devdata.PDF("x", "", 0))
+	base := strings.TrimSuffix(v1, "v1")
+	edit := owner.post(base+"/revise", nil).h.Get("Location")
+	draft := strings.TrimSuffix(edit, "/edit")
+	rev := revPattern.FindStringSubmatch(owner.get(edit).body)[1]
+	want(t, "改訂の保存", owner.upload(edit, form("次の版", "rev", rev), devdata.PDF("y", "", 0)), 303)
+	owner.publish(draft)
+	want(t, "古い画面からの承認", boss.post(base+"/status", url.Values{"status": {"accepted"}, "version": {"1"}}), 409)
+	if body := boss.get(base).body; !strings.Contains(body, `<dt>状態</dt><dd>未査読</dd>`) {
+		t.Error("読んでいない版を承認した")
+	}
+	want(t, "今の版の承認", boss.post(base+"/status", url.Values{"status": {"accepted"}, "version": {"2"}}), 303)
+}
+
+func TestLinksWithReservedCharacters(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	s.user("yamada", "member")
+	c := s.login("yamada")
+	v := form("記号の入ったタグ", "tags", "C#、A/B、なに?")
+	v["author_name"] = []string{"R/D 班 #1"}
+	path := c.submit(v, devdata.PDF("x", "", 0))
+	href := regexp.MustCompile(`href="(/list/(?:tag|author)/[^"]+)"`)
+	for _, page := range []string{path, "/", "/browse/tags", "/browse/authors"} {
+		found := href.FindAllStringSubmatch(c.get(page).body, -1)
+		if len(found) == 0 {
+			t.Errorf("%s: リンクがない", page)
+		}
+		for _, m := range found {
+			link, _, _ := strings.Cut(html.UnescapeString(m[1]), "#")
+			if r := c.get(link); r.status != 200 || !strings.Contains(r.body, "記号の入ったタグ") {
+				t.Errorf("%s の %s: %d", page, m[1], r.status)
+			}
+		}
+	}
+}
+
+func TestRetiredTermsSurviveRevision(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	s.user("yamada", "member")
+	c := s.login("yamada")
+	path := c.submit(form("古い分類の文書", "field", "3"), devdata.PDF("x", "", 0))
+	raw, _ := sql.Open("sqlite", archive.DatabasePath(s.dir))
+	defer raw.Close()
+	if _, err := raw.Exec("UPDATE categories SET active = 0 WHERE id = 2; UPDATE fields SET active = 0 WHERE id = 3"); err != nil {
+		t.Fatal(err)
+	}
+	if b := c.get("/submit").body; strings.Contains(b, "技術報告") || strings.Contains(b, "分散システム") {
+		t.Error("使わない分類が新規投稿に出ている")
+	}
+	edit := c.post(path+"/revise", nil).h.Get("Location")
+	page := c.get(edit)
+	want(t, "改訂の画面", page, 200, "技術報告", "分散システム")
+	r := c.upload(edit, form("古い分類の文書2", "field", "3", "rev", revPattern.FindStringSubmatch(page.body)[1]), nil)
+	want(t, "改訂の保存", r, 303)
+	want(t, "引き継いだ分類", c.get(r.h.Get("Location")), 200, "技術報告", "分散システム")
+	want(t, "ほかの文書には付けられない", c.upload("/submit", form("新しい文書"), devdata.PDF("x", "", 0)), 303)
+	want(t, "種別が必要", c.get("/drafts/3"), 200, "公開するには、次の項目が必要です")
+}
+
+func TestAuditCoversRangeRequests(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	s.user("owner", "member")
+	s.user("reader", "member")
+	s.user("boss", "admin")
+	path := s.login("owner").submit(form("限定の文書", "visibility", "restricted", "access", "reader"), devdata.PDF("x", "", 0))
+	id := strings.TrimPrefix(path, "/abs/")
+	reader := s.login("reader")
+	for range 3 {
+		want(t, "範囲指定", reader.get("/pdf/"+id, "Range", "bytes=1-"), 206)
+	}
+	if n := strings.Count(s.login("boss").get("/admin/audit?target="+id).body, "PDFの閲覧"); n != 1 {
+		t.Errorf("閲覧の記録が%d件", n)
+	}
+}
+
+func TestAdminCannotGrantSelfRevisionDraft(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	s.user("owner", "member")
+	s.user("reader", "member")
+	s.user("boss", "admin")
+	owner, boss := s.login("owner"), s.login("boss")
+	path := owner.submit(form("公開した文書"), devdata.PDF("x", "", 0))
+	draft := strings.TrimSuffix(owner.post(path+"/revise", nil).h.Get("Location"), "/edit")
+	want(t, "閲覧者の追加", boss.post(path+"/access", url.Values{"visibility": {"internal"}, "access": {"boss reader"}}), 303)
+	want(t, "管理者", boss.get(draft), 404)
+	want(t, "許可された人", s.login("reader").get(draft), 200)
+}
+
+func TestDoublePublishAndOldDraftURL(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	s.user("yamada", "member")
+	s.user("other", "member")
+	c := s.login("yamada")
+	draft := c.upload("/submit", form("二度押しする文書", "visibility", "restricted"), devdata.PDF("x", "", 0)).h.Get("Location")
+	path := c.publish(draft)
+	if r := c.post(draft+"/publish", url.Values{"rev": {"3"}}); r.status != 303 || r.h.Get("Location") != path {
+		t.Errorf("二度目: %d %s", r.status, r.h.Get("Location"))
+	}
+	if r := c.get(draft); r.status != 303 || r.h.Get("Location") != path {
+		t.Errorf("古い下書きのURL: %d %s", r.status, r.h.Get("Location"))
+	}
+	want(t, "権限のない人", s.login("other").get(draft), 404)
+}
+
+func TestDisabledColleagueDoesNotBlockEditing(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	s.user("owner", "member")
+	gone, author := s.user("gone", "member"), s.user("author", "member")
+	c := s.login("owner")
+	v := form("退職者のいる文書", "access", "gone")
+	v["author_username"] = []string{"", "author"}
+	path := c.submit(v, devdata.PDF("x", "", 0))
+	s.modify(gone, func(x *store.User) { x.State = "disabled" })
+	s.modify(author, func(x *store.User) { x.State = "disabled" })
+	want(t, "限定公開への変更", c.post(path+"/access", url.Values{"visibility": {"restricted"}, "access": {"gone"}}), 303)
+	edit := c.post(path+"/revise", nil).h.Get("Location")
+	v.Set("rev", revPattern.FindStringSubmatch(c.get(edit).body)[1])
+	want(t, "改訂の保存", c.upload(edit, v, nil), 303)
+	want(t, "新しく加えることはできない", c.upload("/submit", form("x", "access", "gone"), nil), 422, "gone")
+}
+
+func TestHiddenCitationCountIsForEditorsOnly(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	s.user("owner", "member")
+	s.user("coauthor", "member")
+	s.user("reader", "member")
+	owner := s.login("owner")
+	secret := owner.submit(form("限定の文書", "visibility", "restricted"), devdata.PDF("x", "", 0))
+	v := form("引用する文書", "citations", strings.TrimPrefix(secret, "/abs/"))
+	v["author_username"] = []string{"", "coauthor"}
+	path := owner.submit(v, devdata.PDF("x", "", 0))
+	want(t, "共著者", s.login("coauthor").get(path), 200, "閲覧権限のない文書を1件引用")
+	if strings.Contains(s.login("reader").get(path).body, "閲覧権限のない文書") {
+		t.Error("読むだけの人に、限定公開の文書の存在を知らせた")
+	}
+}
+
+func TestTextOnlySaveNeedsNoUploadSlot(t *testing.T) {
+	t.Parallel()
+	s := newSite(t, func(c *config.Config) { c.Storage.MaxConcurrentUploads = 1 })
+	s.user("yamada", "member")
+	s.srv.uploads <- struct{}{}
+	start := time.Now()
+	want(t, "文章だけの保存", s.login("yamada").upload("/submit", form("文章だけ"), nil), 303)
+	if time.Since(start) > 3*time.Second {
+		t.Error("PDFのない保存が、アップロードの枠を待った")
+	}
+}
+
+func TestPaging(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	s.user("yamada", "member")
+	c := s.login("yamada")
+	for i := range 27 {
+		c.submit(form(fmt.Sprintf("連番の文書%02d", i), "tags", "C#"), devdata.PDF("x", "", 0))
+	}
+	first := c.get("/list/tag/C%23")
+	m := regexp.MustCompile(`href="([^"]+)" rel="next"`).FindStringSubmatch(first.body)
+	if m == nil {
+		t.Fatal("次のページへのリンクがない")
+	}
+	second := c.get(html.UnescapeString(m[1]))
+	want(t, "2ページ目", second, 200, "連番の文書00", "連番の文書01")
+	if strings.Contains(second.body, "連番の文書02") || !strings.Contains(first.body, "連番の文書26") {
+		t.Error("ページの切れ目が違う")
+	}
+	want(t, "範囲外のページ", c.get("/list/tag/C%23?page=99999999999999999999"), 200)
+}

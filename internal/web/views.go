@@ -7,6 +7,7 @@ import (
 	"html/template"
 	"io"
 	"io/fs"
+	"net/url"
 	"path"
 	"regexp"
 	"strings"
@@ -105,6 +106,7 @@ func (v *views) funcs() template.FuncMap {
 		},
 		"size":    humanSize,
 		"links":   linkify,
+		"seg":     url.PathEscape,
 		"dict":    dict,
 		"key":     authorKey,
 		"actions": func(a string) string { return cmpOr(auditLabels[a], a) },

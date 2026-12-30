@@ -29,3 +29,11 @@ func TestParseLoose(t *testing.T) {
 		}
 	}
 }
+
+func TestParseLooseURLWithQuery(t *testing.T) {
+	for _, in := range []string{"https://irta.example.com/abs/2026.00001v1?done=published", "https://irta.example.com/pdf/2026.00001v1#page=3"} {
+		if id, ok := ParseLoose(in); !ok || id.String() != "2026.00001v1" {
+			t.Errorf("ParseLoose(%q) = %v, %v", in, id, ok)
+		}
+	}
+}

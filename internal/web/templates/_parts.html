@@ -1,4 +1,4 @@
-{{define "authors"}}{{range $i, $a := .}}{{if $i}}、{{end}}<a href="/list/author/{{$a.Name}}">{{$a.Name}}</a>{{end}}{{end}}
+{{define "authors"}}{{range $i, $a := .}}{{if $i}}、{{end}}<a href="/list/author/{{seg $a.Name}}">{{$a.Name}}</a>{{end}}{{end}}
 
 {{define "badge"}}{{if .Withdrawn}}<span class="badge withdrawn">取り下げ</span>{{else if ne .Status "preprint"}}<span class="badge {{.Status}}">{{status .Status}}</span>{{end}}{{if .Restricted}}<span class="badge restricted">関係者限定</span>{{end}}{{end}}
 
@@ -17,7 +17,7 @@
       {{with .Version.TitleEn}}<p class="title-en" lang="en">{{.}}</p>{{end}}
       <p class="entry-authors">{{template "authors" .Version.Authors}}</p>
       {{with .Version.Abstract}}<p class="entry-abstract">{{excerpt .}}</p>{{end}}
-      <p class="entry-meta"><a href="/list/category/{{.Version.Category.Slug}}">{{.Version.Category.Name}}</a>{{range .Version.Fields}}<span class="sep">/</span><a href="/list/field/{{.Slug}}">{{.Name}}</a>{{end}}{{range .Version.Tags}} <a class="tag" href="/list/tag/{{.}}">{{.}}</a>{{end}}</p>
+      <p class="entry-meta"><a href="/list/category/{{.Version.Category.Slug}}">{{.Version.Category.Name}}</a>{{range .Version.Fields}}<span class="sep">/</span><a href="/list/field/{{.Slug}}">{{.Name}}</a>{{end}}{{range .Version.Tags}} <a class="tag" href="/list/tag/{{seg .}}">{{.}}</a>{{end}}</p>
     </div>
   </li>
 {{end}}
@@ -35,7 +35,7 @@
 
 {{define "linked"}}{{range links .}}{{if .URL}}<a href="{{.URL}}" rel="noopener noreferrer" target="_blank">{{.Text}}</a>{{else}}{{.Text}}{{end}}{{end}}{{end}}
 
-{{define "author-list"}}<ul class="authors">{{range .}}<li><a href="/list/author/{{.Name}}">{{.Name}}</a>{{with .Affiliation}}<span class="muted">（{{.}}）</span>{{end}}</li>{{end}}</ul>{{end}}
+{{define "author-list"}}<ul class="authors">{{range .}}<li><a href="/list/author/{{seg .Name}}">{{.Name}}</a>{{with .Affiliation}}<span class="muted">（{{.}}）</span>{{end}}</li>{{end}}</ul>{{end}}
 
 {{define "author-row"}}
 <div class="author-row" data-row>

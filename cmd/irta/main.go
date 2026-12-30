@@ -11,11 +11,13 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -157,9 +159,10 @@ func serve(ctx context.Context, args []string) error {
 	if mm := a.cfg.Notify.Mattermost; mm.Enabled {
 		sender := notify.New(a.lib.DB, mm.WebhookURL, a.cfg.Site.BaseURL, time.Duration(mm.TimeoutSeconds)*time.Second)
 		a.lib.Published, srv.Notified = sender.Wake, sender.Wake
-		wg.Go(func() { sender.Run(ctx) })
+		sending, stop := context.WithCancel(ctx)
+		wg.Go(func() { sender.Run(sending) })
+		defer func() { stop(); wg.Wait() }()
 	}
-	defer wg.Wait()
 	handler, err := srv.Handler()
 	if err != nil {
 		return err
@@ -274,7 +277,7 @@ func user(ctx context.Context, args []string) error {
 		if *admin {
 			u.Role = "admin"
 		}
-		return issuePassword(ctx, db, u, "user.create", store.CreateUser)
+		return issuePassword(ctx, db, u, "user.create")
 	}
 	u, err := db.UserByName(ctx, rest[0])
 	if err != nil {
@@ -285,8 +288,7 @@ func user(ctx context.Context, args []string) error {
 		if u.ExternalID != "" {
 			return errors.New("この利用者は共有メールでログインするため、パスワードがありません")
 		}
-		u.MustChange = true
-		return issuePassword(ctx, db, u, "user.reset", store.UpdateUser)
+		return issuePassword(ctx, db, u, "user.reset")
 	case "role":
 		if rest[1] != "admin" && rest[1] != "member" {
 			return errors.New(help)
@@ -301,7 +303,10 @@ func user(ctx context.Context, args []string) error {
 		return errors.New(help)
 	}
 	return db.Write(ctx, func(tx *sql.Tx) error {
-		if err := store.UpdateUser(ctx, tx, u); err != nil {
+		if err := store.ModifyUser(ctx, tx, u.ID, func(x *store.User) error {
+			x.Role, x.State = u.Role, u.State
+			return nil
+		}); err != nil {
 			return err
 		}
 		if u.State != "active" {
@@ -313,14 +318,23 @@ func user(ctx context.Context, args []string) error {
 	})
 }
 
-func issuePassword(ctx context.Context, db *store.Store, u *store.User, action string, save func(context.Context, *sql.Tx, *store.User) error) error {
+// issuePassword は仮パスワードを発行する。u がまだDBにいなければ追加する。
+func issuePassword(ctx context.Context, db *store.Store, u *store.User, action string) error {
 	pw := auth.NewToken()
-	var err error
-	if u.PasswordHash, err = auth.HashPassword(pw); err != nil {
+	hash, err := auth.HashPassword(ctx, pw)
+	if err != nil {
 		return err
 	}
 	if err := db.Write(ctx, func(tx *sql.Tx) error {
-		if err := save(ctx, tx, u); err != nil {
+		if u.ID == 0 {
+			u.PasswordHash = hash
+			if err := store.CreateUser(ctx, tx, u); err != nil {
+				return err
+			}
+		} else if err := store.ModifyUser(ctx, tx, u.ID, func(x *store.User) error {
+			x.PasswordHash, x.MustChange = hash, true
+			return nil
+		}); err != nil {
 			return err
 		}
 		if err := store.DeleteUserSessions(ctx, tx, u.ID, ""); err != nil {
@@ -338,6 +352,7 @@ func backup(ctx context.Context, args []string) error {
 	fs, cfgPath := flags("backup")
 	to := fs.String("to", "", "バックアップ先のディレクトリ（必須）")
 	keep := fs.Int("keep", 30, "残す世代数")
+	full := fs.Bool("full", false, "以前の写しも、今回ですべて読み直して確かめる（省略すると1週間で一巡）")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -349,11 +364,14 @@ func backup(ctx context.Context, args []string) error {
 		return err
 	}
 	defer a.close()
-	r, err := archive.Backup(ctx, a.lib.DB, a.lib.Files, *to, *keep)
+	r, err := archive.Backup(ctx, a.lib.DB, a.lib.Files, *to, *keep, *full)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("バックアップ %s を作りました（ファイル %d件、うち新しく写したPDF %d件、消した古い世代 %d件）\n", r.Snapshot, r.Files, r.Copied, r.Removed)
+	fmt.Printf("バックアップ %s を作りました（ファイル %d件、うち新しく写したPDF %d件、読み直して確かめた以前の写し %d件、消した古い世代 %d件）\n", r.Snapshot, r.Files, r.Copied, r.Checked, r.Removed)
+	for _, p := range r.SetAside {
+		fmt.Printf("注意: 以前の写しの中身が記録と違ったため、名前を変えて残し、写し直しました: %s\n", p)
+	}
 	if r.Skipped > 0 {
 		fmt.Printf("写している間に差し替えられた下書き: %d件\n", r.Skipped)
 	}
@@ -371,9 +389,23 @@ func restore(ctx context.Context, args []string) error {
 	if *from == "" || *to == "" {
 		return errors.New("-from と -to を指定してください")
 	}
-	m, err := archive.Restore(ctx, *from, *name, *to)
+	res, err := archive.Restore(ctx, *from, *name, *to)
 	if err != nil {
 		return err
+	}
+	m := res.Manifest
+	years := slices.Sorted(maps.Keys(res.LastSeq))
+	defer func() {
+		for _, y := range years {
+			fmt.Printf("次に発行する%d年の文書IDは、%05dより後の番号になります。\n", y, res.LastSeq[y])
+		}
+		fmt.Println("このバックアップより後に公開した文書があれば、起動する前に irta advance-id で番号を進めてください。")
+	}()
+	if len(res.Bad) > 0 {
+		for _, p := range res.Bad {
+			fmt.Println("戻せなかったファイル:", p)
+		}
+		return fmt.Errorf("DBと、%d件中%d件のファイルを %s に戻しました。残りは写しがないか、壊れています", len(m.Files), len(m.Files)-len(res.Bad), *to)
 	}
 	fmt.Printf("%s 時点のバックアップを %s に戻しました（ファイル %d件、SHA-256は全件一致）\n", m.CreatedAt.Local().Format("2006-01-02 15:04:05"), *to, len(m.Files))
 	return nil
@@ -495,7 +527,7 @@ func seed(ctx context.Context, args []string) error {
 	if a.cfg.SecureCookies() {
 		return errors.New("見本データは base_url が http://localhost の開発用設定でだけ入れられます")
 	}
-	hash, err := auth.HashPassword(*password)
+	hash, err := auth.HashPassword(ctx, *password)
 	if err != nil {
 		return err
 	}
