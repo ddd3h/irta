@@ -211,7 +211,7 @@ type mirror struct {
 	last  map[string]string // 前回の一覧にあるファイルのSHA-256
 }
 
-// copyIn はデータディレクトリのファイルをコピーする。コピーながらハッシュを確かめ、記録と違えば失敗にする。
+// copyIn はデータディレクトリのファイルをコピーする。コピーしながらハッシュを確かめ、記録と違えば失敗にする。
 // 以前のコピーの中身が違うときは、壊れたのか別の文書なのかを機械では決められないため、名前を変えて残す。
 func (m *mirror) copyIn(name string, size int64, sum string) (bool, error) {
 	dst := filepath.Join(m.root, filepath.FromSlash(name))

@@ -16,5 +16,5 @@ if [ -n "${IRTA_BACKUP_REMOTE:-}" ]; then
     ssh='ssh -o BatchMode=yes -o ConnectTimeout=15'
     rsync -rt --ignore-existing --timeout=300 -e "$ssh" "$dir/files" "$IRTA_BACKUP_REMOTE/"
     rsync -rt --ignore-existing --timeout=300 -e "$ssh" --exclude='*.partial' "$dir/snapshots" "$IRTA_BACKUP_REMOTE/"
-    echo "別のサーバーへコピーました。"
+    echo "別のサーバーへコピーしました。"
 fi
