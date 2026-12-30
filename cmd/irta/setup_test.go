@@ -2,10 +2,13 @@ package main
 
 import (
 	"io"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ddd3h/irta/deploy"
 )
 
 func output(t *testing.T, f func() error) string {
@@ -50,6 +53,27 @@ func TestSetupCommands(t *testing.T) {
 	if strings.Contains(full, "irta.example.com") || strings.Contains(full, ":8090") {
 		t.Error("ひな形の値が残っている")
 	}
+	if strings.Contains(full, "cloudflare") || strings.Contains(full, "CF-Connecting-IP") {
+		t.Error("Cloudflareを使わないのに、その設定が入っている")
+	}
+	ips := strings.Fields(deploy.CloudflareIPs)
+	for _, ip := range ips {
+		if _, err := netip.ParsePrefix(ip); err != nil {
+			t.Errorf("cloudflare-ips.txt: %v", err)
+		}
+	}
+	f, err := os.OpenFile(env, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString("IRTA_CLOUDFLARE=true\n")
+	f.Close()
+	proxied := output(t, func() error { return nginxConfig(t.Context(), []string{"-config", env}) })
+	if len(ips) < 10 || strings.Count(proxied, "set_real_ip_from ") != len(ips) || strings.Count(proxied, " 1;\n") != len(ips) ||
+		!strings.Contains(proxied, "real_ip_header CF-Connecting-IP;") || !strings.Contains(proxied, "= 0) { return 403; }") || strings.Contains(proxied, "@cloudflare") {
+		t.Errorf("Cloudflare用の設定:\n%s", proxied)
+	}
+
 	before := output(t, func() error { return nginxConfig(t.Context(), []string{"-config", env, "-before-cert"}) })
 	if strings.Contains(before, "443") || !strings.Contains(before, "acme-challenge") || strings.Count(before, "{") != strings.Count(before, "}") {
 		t.Errorf("証明書を取る前の設定:\n%s", before)

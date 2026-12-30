@@ -37,6 +37,8 @@ type Site struct {
 type Server struct {
 	Listen     string
 	TrustProxy bool
+	// Cloudflare は、Cloudflareのプロキシを通して公開するかどうか。nginxの設定の内容が変わる。
+	Cloudflare bool
 	// AllowedNetworks は接続を許す範囲。空なら制限しない。
 	AllowedNetworks []netip.Prefix
 }

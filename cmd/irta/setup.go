@@ -45,6 +45,10 @@ func checkConfig(_ context.Context, args []string) error {
 	if c.Notify.Mattermost.Enabled {
 		notify = "する（送り先のチャンネルは、Webhookを作ったときに選んだもの）"
 	}
+	via := "nginxが直接受ける（DNSのみ）"
+	if c.Server.Cloudflare {
+		via = "Cloudflareのプロキシを通す（直接の接続は拒否する）"
+	}
 	remote := "なし（バックアップは同じサーバーの中だけに残る）"
 	if c.Backup.Remote != "" {
 		remote = c.Backup.Remote
@@ -54,6 +58,7 @@ func checkConfig(_ context.Context, args []string) error {
 		{"IRTA_BASE_URL", c.Site.BaseURL},
 		{"ログイン方法", strings.Join(login, "、")},
 		{"共有メールで初めて入った人", first},
+		{"公開のしかた", via},
 		{"接続元の制限", networks},
 		{"別のサーバーへの退避", remote},
 		{"Mattermostへの通知", notify},
@@ -86,10 +91,35 @@ func nginxConfig(_ context.Context, args []string) error {
 	if *before {
 		out, _, _ = strings.Cut(out, "# --- ")
 	}
+	geo, server := "", ""
+	if c.Server.Cloudflare {
+		ips := strings.Fields(deploy.CloudflareIPs)
+		geo = "# Cloudflareから来た接続かどうか。$realip_remote_addr は、訪問者のアドレスに書き換える前の接続元。\n" +
+			"geo $realip_remote_addr $irta_via_cloudflare {\n    default 0;\n    " + strings.Join(ips, " 1;\n    ") + " 1;\n}\n"
+		server = "    # Cloudflareを通らない接続は拒否し、通った接続は訪問者のアドレスに戻す。\n" +
+			"    if ($irta_via_cloudflare = 0) { return 403; }\n" +
+			"    set_real_ip_from " + strings.Join(ips, ";\n    set_real_ip_from ") + ";\n    real_ip_header CF-Connecting-IP;\n\n"
+	}
+	out = replaceMarker(out, "# @cloudflare-geo", geo)
+	out = replaceMarker(out, "# @cloudflare-server", server)
 	fmt.Print(strings.NewReplacer(
 		"irta.example.com", u.Hostname(),
 		"127.0.0.1:8090", c.Server.Listen,
 		"client_max_body_size 52m", fmt.Sprintf("client_max_body_size %dm", c.Storage.MaxUploadMB+2),
 	).Replace(out))
 	return nil
+}
+
+// replaceMarker は、目印のある行を、続く空行も含めて text に置き換える。
+func replaceMarker(s, marker, text string) string {
+	i := strings.Index(s, marker)
+	if i < 0 {
+		return s
+	}
+	start := strings.LastIndexByte(s[:i], '\n') + 1
+	end := i + strings.IndexByte(s[i:], '\n') + 1
+	if s[end] == '\n' {
+		end++
+	}
+	return s[:start] + text + s[end:]
 }

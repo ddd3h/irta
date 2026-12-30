@@ -102,6 +102,7 @@ func (c *Config) apply(env map[string]string) error {
 
 	str("IRTA_LISTEN", &c.Server.Listen)
 	boolean("IRTA_TRUST_PROXY", &c.Server.TrustProxy)
+	boolean("IRTA_CLOUDFLARE", &c.Server.Cloudflare)
 	if v, ok := take("IRTA_ALLOWED_NETWORKS"); ok {
 		nets, err := parseNetworks(v)
 		if err != nil {

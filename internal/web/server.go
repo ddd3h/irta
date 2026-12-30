@@ -219,7 +219,8 @@ func (s *Server) outer(next http.Handler) http.Handler {
 		h.Set("Cross-Origin-Resource-Policy", "same-origin")
 		h.Set("Cross-Origin-Opener-Policy", "same-origin")
 		h.Set("X-Robots-Tag", "noindex, nofollow")
-		h.Set("Cache-Control", "private, no-store")
+		// no-transform は、途中のCloudflareなどがHTMLを書き換えるのを断る。
+		h.Set("Cache-Control", "private, no-store, no-transform")
 
 		var uid int64
 		r = r.WithContext(context.WithValue(r.Context(), userIDKey, &uid))

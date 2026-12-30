@@ -25,6 +25,7 @@ make check-env
 | 項目 | 決めること |
 |---|---|
 | `IRTA_BASE_URL` | irtaのURL。永続URLの元になるので、後から変えない |
+| `IRTA_CLOUDFLARE` | Cloudflareのプロキシを通すか、DNSだけを使うか |
 | `IRTA_WEBMAIL_AUTO_APPROVE` | 共有メールで初めてログインした人を、承認なしで使えるようにするか |
 | `IRTA_ALLOWED_NETWORKS` | 接続を許すネットワーク。空なら制限しない |
 | `IRTA_BACKUP_REMOTE` | バックアップの退避先。空なら退避しない |
@@ -70,7 +71,7 @@ sudo irta healthcheck
 
 ### 5. nginxと証明書
 
-DNSで、irtaのホスト名をこのサーバーに向けておきます。Cloudflareを使うときは「DNSのみ」にします。プロキシを有効にすると、文書の中身がCloudflareを通るうえ、接続元がすべてCloudflareのアドレスになり、`IRTA_ALLOWED_NETWORKS` とログイン試行の制限が正しく働きません。
+DNSで、irtaのホスト名をこのサーバーに向けておきます。Cloudflareのプロキシを使う場合も、証明書を取り終えるまでは「DNSのみ」にします。
 
 ホスト名、ポート、PDFの上限は `.env` から入るので、nginxの設定を手で書き換える必要はありません。
 
@@ -102,6 +103,23 @@ DNSで、irtaのホスト名をこのサーバーに向けておきます。Clou
 `nginx -t` が失敗したら、再読み込みはせずに設定を直します。`reload` は、ほかのサイトの接続を切りません。
 
 証明書の取得は、本番のホスト名が決まってから初めて試すことになります。ほかの手順は、手元のUbuntu 24.04で確認しました。
+
+#### Cloudflareのプロキシを使うとき
+
+`IRTA_CLOUDFLARE=true` にして、上の手順3まで終えてから進めます。この時点でブラウザから開くと403になります。Cloudflareを通らない接続を拒否しているためです。
+
+1. Cloudflareで、irtaのホスト名のSSL/TLSモードを「フル（厳密）」にする。同じドメインでほかのサイトもプロキシを通しているなら、ドメイン全体の設定は変えず、「構成ルール」でirtaのホスト名だけに設定する
+2. DNSの設定で、irtaのプロキシを有効にする（オレンジ色の雲）
+3. ブラウザで開き、ログインできることを確かめる
+4. 証明書の自動更新が、プロキシを通しても成功することを確かめる
+
+   ```sh
+   sudo certbot renew --dry-run --cert-name irta.example.com
+   ```
+
+Cloudflareの接続元の一覧は `deploy/cloudflare-ips.txt` に入っています。一覧が変わると、一部の人だけが403になることがあります。手元で `make cloudflare-ips` を実行して差があれば、新しい版を作って更新し、「設定を変える」の手順でnginxの設定を作り直します。
+
+無料プランで受け取れるファイルは100MBまでです。`IRTA_MAX_UPLOAD_MB` は、それより小さくしておきます。
 
 ### 6. 共有メールでログインできるようにする
 
@@ -146,7 +164,7 @@ sudoedit /etc/irta/.env
 sudo irta check-config && sudo systemctl restart irta.service
 ```
 
-書き間違いがあると、`check-config` が項目名を表示し、再起動せずに止まります。`IRTA_MAX_UPLOAD_MB` か `IRTA_LISTEN` を変えたときは、nginxの設定も作り直します。
+書き間違いがあると、`check-config` が項目名を表示し、再起動せずに止まります。`IRTA_CLOUDFLARE`、`IRTA_MAX_UPLOAD_MB`、`IRTA_LISTEN` のどれかを変えたときは、nginxの設定も作り直します。
 
 ```sh
 sudo irta nginx-config | sudo tee /etc/nginx/sites-available/irta
@@ -172,6 +190,8 @@ sudo deploy/manage.sh rollback
 ```
 
 もう一度実行すると、巻き戻す前の版に戻ります。
+
+古い版は、後から増えた設定の項目を知りません。「…という項目はありません」と表示されて戻せないときは、`/etc/irta/.env` からその行を消してから、もう一度実行します。
 
 ### 更新で戻せないとき
 
@@ -219,6 +239,8 @@ irtaのログはjournaldに入り、サーバー全体の設定（`/etc/systemd/
 | 共有メールから戻ると401になる | 両方の共有鍵が同じか、サーバーの時計が合っているかを確かめる。画面を開いたまま時間がたったときは、ログインからやり直す |
 | PDFを送ると413になる | 「設定を変える」の手順で、nginxの設定を作り直す |
 | 「空き容量が足りない」と出る | ディスクの空きを増やす。限度は `IRTA_MIN_FREE_MB` で決まる |
+| すべての画面が、nginxの403になる | `IRTA_CLOUDFLARE=true` なのに、Cloudflareのプロキシが無効になっている。どちらかに合わせ、nginxの設定を作り直す |
+| 「転送が繰り返し行われました」と出る | CloudflareのSSL/TLSモードが「フレキシブル」になっている。「フル（厳密）」にする |
 | 「このネットワークからは利用できません」と出る | `IRTA_ALLOWED_NETWORKS` にその接続元の範囲を加える。IPv6でつながっていることもあるので、`journalctl -u irta` の `ip=` を見る |
 | 画面が遅い | `irta.service` の `CPUQuota` を上げる |
 

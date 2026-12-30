@@ -56,6 +56,16 @@
 | ログイン後の不正な転送 | 転送先は自分のサイトの中のパスだけを許す |
 | 参考文献やリポジトリの危険なURL | `http` と `https` だけをリンクにする。URLにユーザー名やトークンが入っていれば拒否する |
 
+## Cloudflareのプロキシを使う場合
+
+`IRTA_CLOUDFLARE=true` にすると、次のように動きます。
+
+- Cloudflareのアドレス以外からの接続を、nginxが403で拒否する
+- 訪問者のアドレスは、Cloudflareから来た接続のときだけ `CF-Connecting-IP` から読む。ログイン試行の制限、`IRTA_ALLOWED_NETWORKS`、記録には、このアドレスを使う
+- 画面とPDFに `no-store` と `no-transform` を付け、Cloudflareによる保存と書き換えを断る
+
+通信はCloudflareの中で一度復号されます。パスワード、セッションのCookie、限定公開を含む文書の中身を、Cloudflareは技術的には読める状態になります。これを認められない文書を扱うなら、プロキシを使わず「DNSのみ」にしてください。
+
 ## サーバーでの権限
 
 専用の `irta` ユーザーで動き、`127.0.0.1` だけで待ち受けます。systemdの制限により、書き込めるのは `/var/lib/irta` だけで、ほかの利用者のホームは見えません。`systemd-analyze security` の評価は1.4（OK）です。

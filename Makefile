@@ -4,7 +4,7 @@ LDFLAGS := -s -w -X main.version=$(VERSION)
 DEV     := dev-data/local
 RELEASE := irta-$(VERSION)-linux-amd64
 
-.PHONY: build test race lint dev check-env release loadtest clean
+.PHONY: build test race lint dev check-env cloudflare-ips release loadtest clean
 
 build: ## 本体を bin/irta に作る
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o bin/irta ./cmd/irta
@@ -28,6 +28,10 @@ dev: build ## 見本データ入りで http://localhost:18090 に起動する
 
 check-env: build ## 本番用に書いた .env を確かめ、有効になる内容を表示する
 	./bin/irta check-config -config .env
+
+cloudflare-ips: ## Cloudflareの接続元の一覧を取り直す。git diff で変化を確かめる
+	curl -fsS https://www.cloudflare.com/ips-v4 https://www.cloudflare.com/ips-v6 -w '\n' | grep . > deploy/cloudflare-ips.txt.new
+	mv deploy/cloudflare-ips.txt.new deploy/cloudflare-ips.txt
 
 release: ## サーバーへ送る配布物を dist/ に作る
 	rm -rf dist/$(RELEASE)
