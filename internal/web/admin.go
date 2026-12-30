@@ -40,7 +40,7 @@ func (s *Server) adminHome(w http.ResponseWriter, r *http.Request, u *store.User
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
 	s.render(w, r, u, http.StatusOK, "admin", "管理", map[string]any{
-		"Free": int64(free), "MinFree": s.cfg.Storage.MinFreeMB << 20, "Low": free < uint64(s.cfg.Storage.MinFreeMB+s.cfg.Storage.MaxUploadMB)<<20,
+		"Free": int64(free), "MinFree": int64(s.cfg.Storage.MinFreeMB) << 20, "Low": free < uint64(s.cfg.Storage.MinFreeMB+s.cfg.Storage.MaxUploadMB)<<20,
 		"Failed": failed, "Users": len(users), "Pending": pending, "Withdrawn": withdrawn, "Memory": int64(m.Sys - m.HeapReleased),
 		"Notify": s.cfg.Notify.Mattermost.Enabled,
 	})

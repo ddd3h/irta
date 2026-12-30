@@ -1,8 +1,6 @@
 /bin/
 /dist/
 /dev-data/
-/config.toml
-/environment
 *.db
 *.db-wal
 *.db-shm

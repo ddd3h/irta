@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -946,4 +947,34 @@ func TestPaging(t *testing.T) {
 		t.Error("ページの切れ目が違う")
 	}
 	want(t, "範囲外のページ", c.get("/list/tag/C%23?page=99999999999999999999"), 200)
+}
+
+// 許していないネットワークからは、ログイン画面にも届かない。
+func TestAllowedNetworks(t *testing.T) {
+	s := newSite(t, func(c *config.Config) {
+		c.Server.AllowedNetworks = []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}
+	})
+	for _, c := range []struct {
+		path, realIP string
+		want         int
+	}{
+		{"/login", "203.0.113.5", 200}, {"/login", "198.51.100.1", 403}, {"/login", "", 403},
+		{"/pdf/2026.00001", "198.51.100.1", 403}, {"/static/app.css", "198.51.100.1", 403}, {"/healthz", "", 200},
+	} {
+		req, err := http.NewRequest("GET", s.ts.URL+c.path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.realIP != "" {
+			req.Header.Set("X-Real-IP", c.realIP)
+		}
+		res, err := http.DefaultTransport.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != c.want {
+			t.Errorf("%s 接続元%q: %d, want %d", c.path, c.realIP, res.StatusCode, c.want)
+		}
+	}
 }

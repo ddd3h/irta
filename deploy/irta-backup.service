@@ -7,7 +7,9 @@ Wants=network-online.target
 Type=oneshot
 User=irta
 Group=irta
-EnvironmentFile=/etc/irta/environment
+EnvironmentFile=/etc/irta/.env
+# バックアップとrsyncには要らない秘密の値を渡さない
+UnsetEnvironment=IRTA_SSO_SECRET IRTA_MATTERMOST_WEBHOOK_URL
 ExecStart=/opt/irta/current/deploy/backup.sh
 TimeoutStartSec=2h
 

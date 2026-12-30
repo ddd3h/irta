@@ -29,6 +29,7 @@ place() {
     install -d -m 0755 "$release.partial/deploy"
     install -m 0755 "$here/irta" "$release.partial/irta"
     install -m 0644 "$here"/deploy/* "$release.partial/deploy/"
+    install -m 0644 "$here/.env.example" "$release.partial/"
     chmod 0755 "$release.partial"/deploy/*.sh
     mv "$release.partial" "$release"
 }
@@ -83,14 +84,17 @@ install_() {
     place
     install -d -o irta -g irta -m 0750 /var/lib/irta /var/backups/irta
     install -d -o root -g irta -m 0750 /etc/irta
-    [ -e /etc/irta/config.toml ] || install -o root -g irta -m 0640 "$here/deploy/config.example.toml" /etc/irta/config.toml
-    [ -e /etc/irta/environment ] || install -o root -g irta -m 0640 "$here/deploy/environment.example" /etc/irta/environment
+    if [ ! -e /etc/irta/.env ]; then
+        local env=$here/.env
+        [ -e "$env" ] || env=$here/.env.example
+        install -o root -g irta -m 0640 "$env" /etc/irta/.env
+    fi
     point current "releases/$version"
     units
     cat <<MSG
 irta $version を入れました。まだ起動していません。次の順に進めてください。
 
-  1. /etc/irta/config.toml の base_url と organization を書く
+  1. sudoedit /etc/irta/.env で設定を書き、sudo irta check-config で確かめる
   2. sudo irta user add -admin ユーザー名 表示名     （最初の管理者。仮パスワードが出る）
   3. sudo systemctl enable --now irta.service irta-backup.timer
   4. sudo irta healthcheck
@@ -127,7 +131,7 @@ uninstall() {
 
   /var/lib/irta       文書とDB
   /var/backups/irta   バックアップ
-  /etc/irta           設定と秘密の値
+  /etc/irta           設定（.env。秘密の値を含む）
   OSユーザー irta
   nginxの設定（自分で追加した場合）
 MSG

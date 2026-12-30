@@ -3,7 +3,6 @@ module github.com/ddd3h/irta
 go 1.26.10
 
 require (
-	github.com/BurntSushi/toml v1.6.0
 	golang.org/x/crypto v0.62.0
 	golang.org/x/text v0.45.0
 	modernc.org/sqlite v1.64.0

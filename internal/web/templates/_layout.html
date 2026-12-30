@@ -6,7 +6,7 @@
 <meta name="htmx-config" content='{"allowEval":false,"includeIndicatorStyles":false,"historyCacheSize":0,"selfRequestsOnly":true}'>
 <title>{{if .Title}}{{.Title}} | {{end}}{{.Site.Name}}</title>
 <link rel="stylesheet" href="/static/style.css?v={{.Asset}}">
-<link rel="icon" href="/static/icon.svg?v={{.Asset}}" type="image/svg+xml">
+{{if .Site.LogoFile}}<link rel="icon" href="/logo">{{else}}<link rel="icon" href="/static/icon.svg?v={{.Asset}}" type="image/svg+xml">{{end}}
 <script src="/static/htmx.min.js?v={{.Asset}}" defer></script>
 <script src="/static/app.js?v={{.Asset}}" defer></script>
 </head>

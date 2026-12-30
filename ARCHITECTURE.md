@@ -27,7 +27,7 @@ HTML、CSS、JavaScriptはバイナリに埋め込みます。外部のCDNやフ
 | `internal/cite`、`ident`、`textnorm`、`config` | 引用の書式、文書ID、文字の正規化、設定 |
 | `integrations/shared-webmail-app` | 共有メール側に追加する連携コード（まだ組み込んでいない） |
 
-外部のライブラリは、SQLite（cgoを使わないもの）、TOML、Go公式の `x/crypto` と `x/text` の4つと、同梱したHTMXだけです。
+外部のライブラリは、SQLite（cgoを使わないもの）、Go公式の `x/crypto` と `x/text` の3つと、同梱したHTMXだけです。
 
 ## ディレクトリ
 
@@ -37,8 +37,7 @@ HTML、CSS、JavaScriptはバイナリに埋め込みます。外部のCDNやフ
   current → releases/…    動いている版
   previous → releases/…   1つ前の版（巻き戻し用）
 /etc/irta/
-  config.toml             設定
-  environment             秘密の値
+  .env                    設定（秘密の値を含む）
 /var/lib/irta/
   database/papers.db
   documents/2026/00001/v1/2026.00001v1.pdf

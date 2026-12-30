@@ -15,11 +15,24 @@ Ubuntu 24.04のサーバーに、ほかのサービスと並べて入れる手�
 
 ### 1. 事前に決めること
 
-- irtaのURL（永続URLの元になるので、後から変えない）
-- 使う人の範囲と、共有メールで初めてログインした人をすぐに使えるようにするか、承認制にするか
-- バックアップの退避先
+決めることは、`.env` の先頭に並んでいます。手元で書いて確かめます。
 
-ポート8090が空いていることも確かめます。使われていれば、設定の `listen` と、nginxの設定の `proxy_pass` を変えます。
+```sh
+cp .env.example .env && chmod 600 .env
+make check-env
+```
+
+| 項目 | 決めること |
+|---|---|
+| `IRTA_BASE_URL` | irtaのURL。永続URLの元になるので、後から変えない |
+| `IRTA_WEBMAIL_AUTO_APPROVE` | 共有メールで初めてログインした人を、承認なしで使えるようにするか |
+| `IRTA_ALLOWED_NETWORKS` | 接続を許すネットワーク。空なら制限しない |
+| `IRTA_BACKUP_REMOTE` | バックアップの退避先。空なら退避しない |
+| `IRTA_MATTERMOST_WEBHOOK_URL` | 通知先。空なら通知しない |
+
+必ず書くのは `IRTA_BASE_URL` だけです。ほかは、使い始めてからでも変えられます。
+
+サーバーでポート8090が空いていることも確かめます。使われていれば、`IRTA_LISTEN` を変えます。
 
 ```sh
 ss -ltn | grep 8090
@@ -31,7 +44,7 @@ ss -ltn | grep 8090
 
 ```sh
 make lint test release
-scp dist/irta-<版>-linux-amd64.tar.gz サーバー:
+scp dist/irta-<版>-linux-amd64.tar.gz .env サーバー:
 ```
 
 ### 3. インストール
@@ -40,9 +53,11 @@ scp dist/irta-<版>-linux-amd64.tar.gz サーバー:
 
 ```sh
 tar xzf irta-<版>-linux-amd64.tar.gz
+mv .env irta-<版>-linux-amd64/
 cd irta-<版>-linux-amd64
-sudo deploy/manage.sh install
-sudoedit /etc/irta/config.toml      # base_url と organization を書く
+sudo deploy/manage.sh install       # .env を /etc/irta/.env に置く
+sudo irta check-config
+rm .env                             # 秘密の値を、ホームに残さない
 ```
 
 ### 4. 最初の管理者を作って起動する
@@ -57,21 +72,28 @@ sudo irta healthcheck
 
 DNSで、irtaのホスト名をこのサーバーに向けておきます。
 
-1. `deploy/nginx-irta.conf` を `/etc/nginx/sites-available/irta` にコピーし、ホスト名を書き換える
-2. 証明書がまだないので、443番の `server { … }` をすべてコメントにしてから有効にする
+ホスト名、ポート、PDFの上限は `.env` から入るので、nginxの設定を手で書き換える必要はありません。
+
+1. 証明書を取るための、80番だけの設定を入れる
 
    ```sh
+   sudo irta nginx-config -before-cert | sudo tee /etc/nginx/sites-available/irta
    sudo ln -s /etc/nginx/sites-available/irta /etc/nginx/sites-enabled/irta
    sudo nginx -t && sudo systemctl reload nginx
    ```
 
-3. 証明書を取る
+2. 証明書を取る
 
    ```sh
    sudo certbot certonly --webroot -w /var/www/html -d irta.example.com
    ```
 
-4. 443番のコメントを外し、もう一度 `sudo nginx -t && sudo systemctl reload nginx` を実行する
+3. すべての設定に置き換える
+
+   ```sh
+   sudo irta nginx-config | sudo tee /etc/nginx/sites-available/irta
+   sudo nginx -t && sudo systemctl reload nginx
+   ```
 
 `nginx -t` が失敗したら、再読み込みはせずに設定を直します。`reload` は、ほかのサイトの接続を切りません。
 
@@ -90,9 +112,10 @@ DNSで、irtaのホスト名をこのサーバーに向けておきます。
 2. `integrations/shared-webmail-app/src/` の2つのファイルを、共有メールのリポジトリの同じ場所に加える
 3. 共有メールの `.env` に、`IRTA_URL`（irtaのURL）と `IRTA_SSO_SECRET`（共有鍵）を書く
 4. 共有メールの手順でビルドし、配備する
-5. `/etc/irta/environment` の `IRTA_SSO_SECRET` に、同じ共有鍵を書く
-6. `/etc/irta/config.toml` の `[auth.webmail]` で、`enabled = true` にし、`url` に共有メールのURLを書く
-7. `sudo systemctl restart irta.service` を実行し、ログイン画面のボタンから入れることを確かめる
+5. `/etc/irta/.env` の `IRTA_WEBMAIL_URL` に共有メールのURLを、`IRTA_SSO_SECRET` に同じ共有鍵を書く
+6. 「設定を変える」の手順で反映し、ログイン画面のボタンから入れることを確かめる
+
+`IRTA_WEBMAIL_AUTO_APPROVE` が `false` なら、初めてログインした人は承認待ちになります。管理画面の「利用者」で有効にしてください。
 
 共有メールでログインした人を管理者にするには、一度ログインしてもらってから、管理画面か次のコマンドで変えます。
 
@@ -103,15 +126,28 @@ sudo irta user role ユーザー名 admin
 ### 7. Mattermostへの通知
 
 1. Mattermostで、投稿先のチャンネルを決めてIncoming Webhookを作る
-2. `/etc/irta/environment` の `IRTA_MATTERMOST_WEBHOOK_URL` にURLを書く
-3. `/etc/irta/config.toml` の `[notify.mattermost]` で `enabled = true` にする
-4. `sudo systemctl restart irta.service` を実行する
+2. `/etc/irta/.env` の `IRTA_MATTERMOST_WEBHOOK_URL` にURLを書く
+3. 「設定を変える」の手順で反映する
 
 「社内全員」に公開した文書の題名、著者、概要が、そのチャンネルに投稿されます。社外の人がいるチャンネルは選ばないでください。送れなかった通知は管理画面に出て、そこから送り直せます。
 
 ### 8. バックアップの退避
 
 [BACKUP.md](BACKUP.md) の「別のサーバーへ退避する」を見て設定します。
+
+## 設定を変える
+
+```sh
+sudoedit /etc/irta/.env
+sudo irta check-config && sudo systemctl restart irta.service
+```
+
+書き間違いがあると、`check-config` が項目名を表示し、再起動せずに止まります。`IRTA_MAX_UPLOAD_MB` か `IRTA_LISTEN` を変えたときは、nginxの設定も作り直します。
+
+```sh
+sudo irta nginx-config | sudo tee /etc/nginx/sites-available/irta
+sudo nginx -t && sudo systemctl reload nginx
+```
 
 ## 更新
 
@@ -177,8 +213,9 @@ irtaのログはjournaldに入り、サーバー全体の設定（`/etc/systemd/
 | 「持ち主と違う利用者で実行しています」 | `/opt/irta/current/irta` を直接呼ばず、`sudo irta …` と打つ |
 | 管理者がログインできない | `sudo irta user password ユーザー名` で仮パスワードを発行する |
 | 共有メールから戻ると401になる | 両方の共有鍵が同じか、サーバーの時計が合っているかを確かめる。画面を開いたまま時間がたったときは、ログインからやり直す |
-| PDFを送ると413になる | `max_upload_mb` と、nginxの `client_max_body_size` を合わせる |
-| 「空き容量が足りない」と出る | ディスクの空きを増やす。限度は `min_free_mb` で決まる |
+| PDFを送ると413になる | 「設定を変える」の手順で、nginxの設定を作り直す |
+| 「空き容量が足りない」と出る | ディスクの空きを増やす。限度は `IRTA_MIN_FREE_MB` で決まる |
+| 「このネットワークからは利用できません」と出る | `IRTA_ALLOWED_NETWORKS` にその接続元の範囲を加える。IPv6でつながっていることもあるので、`journalctl -u irta` の `ip=` を見る |
 | 画面が遅い | `irta.service` の `CPUQuota` を上げる |
 
 `irta.service` の値を変えるときは、`sudo systemctl edit irta.service` で上書きします。直接書き換えると、次の更新で元に戻ります。

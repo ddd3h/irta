@@ -337,7 +337,7 @@ func (s *Server) receive(w http.ResponseWriter, r *http.Request) (_ *submission,
 	if err := errors.Join(rc.SetReadDeadline(limit), rc.SetWriteDeadline(limit.Add(time.Minute))); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		return nil, err
 	}
-	maxFile := s.cfg.Storage.MaxUploadMB << 20
+	maxFile := int64(s.cfg.Storage.MaxUploadMB) << 20
 	r.Body = http.MaxBytesReader(w, r.Body, maxFile+(8<<20))
 	mr, err := r.MultipartReader()
 	if err != nil {

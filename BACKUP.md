@@ -55,7 +55,7 @@ sudo irta backup -to /var/backups/irta -full
    sudo -u irta ssh backup@nas.example.com true
    ```
 
-4. `/etc/irta/environment` に `IRTA_BACKUP_REMOTE=backup@nas.example.com:/srv/irta` と書く
+4. `/etc/irta/.env` に `IRTA_BACKUP_REMOTE=backup@nas.example.com:/srv/irta` と書く
 5. 手動でバックアップを取り、退避先にファイルが届いたことを確かめる
 
 送り済みのファイルは上書きも削除もしません。手元のコピーが後で壊れても、退避先には残ります。退避先の古い世代は、退避先の側で片付けてください。

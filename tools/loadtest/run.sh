@@ -7,14 +7,14 @@ go=${GO:-go} docs=${DOCS:-1000} cpu=${CPU:-50%} port=${PORT:-18091}
 dir=$PWD/dev-data/load-$docs
 unit=irta-load-$port
 mkdir -p "$dir"
-printf '[site]\nbase_url = "http://localhost:%s"\n[server]\nlisten = "127.0.0.1:%s"\n[storage]\ndata_dir = "%s"\nmin_free_mb = 100\n' "$port" "$port" "$dir/data" > "$dir/config.toml"
+printf 'IRTA_BASE_URL=http://localhost:%s\nIRTA_LISTEN=127.0.0.1:%s\nIRTA_DATA_DIR=%s\nIRTA_MIN_FREE_MB=100\n' "$port" "$port" "$dir/data" > "$dir/.env"
 "$go" build -o bin/loadtest ./tools/loadtest
 if [ ! -d "$dir/data" ]; then
-    ./bin/irta seed -config "$dir/config.toml"
-    ./bin/loadtest fill -config "$dir/config.toml" -n "$docs"
+    ./bin/irta seed -config "$dir/.env"
+    ./bin/loadtest fill -config "$dir/.env" -n "$docs"
 fi
 systemd-run --user --quiet --collect --unit="$unit" -p Type=notify -p MemoryHigh=48M -p MemoryMax=64M -p CPUQuota="$cpu" \
-    -p CPUAffinity=0-1 "$PWD/bin/irta" serve -config "$dir/config.toml"
+    -p CPUAffinity=0-1 "$PWD/bin/irta" serve -config "$dir/.env"
 trap 'systemctl --user stop "$unit"' EXIT
 pid=$(systemctl --user show "$unit" -p MainPID --value)
 echo "文書 $docs 件、CPU上限 $cpu"

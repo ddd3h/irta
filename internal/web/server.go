@@ -240,6 +240,11 @@ func (s *Server) outer(next http.Handler) http.Handler {
 			slog.Info("request", "method", r.Method, "path", r.URL.Path, "status", sw.status, "bytes", sw.bytes,
 				"ms", time.Since(start).Milliseconds(), "user", uid, "ip", s.clientIP(r))
 		}()
+		// 動作確認は同じサーバーの中から行うので、接続元の制限の対象にしない。
+		if r.URL.Path != "/healthz" && !s.cfg.Server.Allows(s.clientIP(r)) {
+			http.Error(sw, "このネットワークからは利用できません。社内のネットワークかVPNから接続してください。", http.StatusForbidden)
+			return
+		}
 		next.ServeHTTP(sw, r)
 	})
 }

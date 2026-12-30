@@ -1,7 +1,7 @@
 // loadtest は隔離した開発環境で、場面ごとの応答時間とサーバーのメモリ・CPUを測る。
 // 本番のサーバーに向けて実行してはいけない（localhost 以外は拒否する）。
 //
-//	go run ./tools/loadtest fill -config dev.toml -n 5000    文書を増やす（サーバー停止中に実行）
+//	go run ./tools/loadtest fill -config dev-data/local/.env -n 5000    文書を増やす（サーバー停止中に実行）
 //	go run ./tools/loadtest run -base http://localhost:18090 -pid <PID>
 package main
 

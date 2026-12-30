@@ -1,76 +1,85 @@
-// Package config は設定ファイル (TOML) と、秘密情報を渡す環境変数を読む。
+// Package config は設定ファイル (.env) を読み、起動してよい内容かを確かめる。
 package config
 
 import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 	_ "time/tzdata" // 配置先にタイムゾーン情報がなくても年の境目を正しく扱う
-
-	"github.com/BurntSushi/toml"
 )
 
 type Config struct {
-	Site    Site    `toml:"site"`
-	Server  Server  `toml:"server"`
-	Storage Storage `toml:"storage"`
-	Auth    Auth    `toml:"auth"`
-	Notify  Notify  `toml:"notify"`
+	Site    Site
+	Server  Server
+	Storage Storage
+	Auth    Auth
+	Notify  Notify
+	Backup  Backup
 }
 
 type Site struct {
-	Name         string `toml:"name"`
-	Title        string `toml:"title"`
-	Organization string `toml:"organization"`
-	LogoFile     string `toml:"logo_file"`
-	BaseURL      string `toml:"base_url"`
-	Timezone     string `toml:"timezone"`
+	Name         string
+	Title        string
+	Organization string
+	LogoFile     string
+	BaseURL      string
+	Timezone     string
 
-	Location *time.Location `toml:"-"`
+	Location *time.Location
 }
 
 type Server struct {
-	Listen     string `toml:"listen"`
-	TrustProxy bool   `toml:"trust_proxy"`
+	Listen     string
+	TrustProxy bool
+	// AllowedNetworks は接続を許す範囲。空なら制限しない。
+	AllowedNetworks []netip.Prefix
 }
 
 type Storage struct {
-	DataDir              string `toml:"data_dir"`
-	MaxUploadMB          int64  `toml:"max_upload_mb"`
-	MaxConcurrentUploads int    `toml:"max_concurrent_uploads"`
-	MinFreeMB            int64  `toml:"min_free_mb"`
+	DataDir              string
+	MaxUploadMB          int
+	MaxConcurrentUploads int
+	MinFreeMB            int
 }
 
 type Auth struct {
-	LocalLogin       bool        `toml:"local_login"`
-	SessionIdleHours int         `toml:"session_idle_hours"`
-	SessionMaxHours  int         `toml:"session_max_hours"`
-	Webmail          WebmailAuth `toml:"webmail"`
+	LocalLogin       bool
+	SessionIdleHours int
+	SessionMaxHours  int
+	Webmail          WebmailAuth
 }
 
 // WebmailAuth は共有メールアプリのアカウントでログインするための設定。
 type WebmailAuth struct {
-	Enabled     bool   `toml:"enabled"`
-	URL         string `toml:"url"`
-	AutoApprove bool   `toml:"auto_approve"`
+	Enabled     bool
+	URL         string
+	AutoApprove bool
 
-	Secret string `toml:"-"`
+	Secret string
 }
 
 type Notify struct {
-	Mattermost MattermostNotify `toml:"mattermost"`
+	Mattermost MattermostNotify
 }
 
 type MattermostNotify struct {
-	Enabled        bool `toml:"enabled"`
-	TimeoutSeconds int  `toml:"timeout_seconds"`
+	Enabled        bool
+	TimeoutSeconds int
 
-	WebhookURL string `toml:"-"`
+	WebhookURL string
+}
+
+// Backup は夜間のバックアップの設定。Remote は deploy/backup.sh が使う。
+type Backup struct {
+	Dir    string
+	Keep   int
+	Remote string
 }
 
 // Default は設定ファイルで省略された項目の値。
@@ -79,25 +88,29 @@ func Default() Config {
 		Site:    Site{Name: "irta", Title: "社内プレプリントアーカイブ", Timezone: "Asia/Tokyo"},
 		Server:  Server{Listen: "127.0.0.1:8090", TrustProxy: true},
 		Storage: Storage{DataDir: "/var/lib/irta", MaxUploadMB: 50, MaxConcurrentUploads: 2, MinFreeMB: 2048},
-		Auth:    Auth{LocalLogin: true, SessionIdleHours: 12, SessionMaxHours: 24, Webmail: WebmailAuth{AutoApprove: true}},
+		Auth:    Auth{LocalLogin: true, SessionIdleHours: 12, SessionMaxHours: 24},
 		Notify:  Notify{Mattermost: MattermostNotify{TimeoutSeconds: 5}},
+		Backup:  Backup{Dir: "/var/backups/irta", Keep: 30},
 	}
 }
 
-// Load は設定ファイルを読み、環境変数を重ねて検証する。
+// Load は .env を読んで検証する。プロセスの環境変数は見ない。どの値で動いているかを、ファイルだけで分かるようにする。
 func Load(path string) (*Config, error) {
-	c := Default()
-	md, err := toml.DecodeFile(path, &c)
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("設定ファイルを読めません: %w", err)
 	}
-	if u := md.Undecoded(); len(u) > 0 {
-		return nil, fmt.Errorf("設定ファイル %s に知らない項目があります: %v", path, u)
+	defer f.Close()
+	c := Default()
+	env, err := parseEnv(f)
+	if err == nil {
+		err = c.apply(env)
 	}
-	c.Auth.Webmail.Secret = os.Getenv("IRTA_SSO_SECRET")
-	c.Notify.Mattermost.WebhookURL = os.Getenv("IRTA_MATTERMOST_WEBHOOK_URL")
-	if err := c.Validate(); err != nil {
-		return nil, err
+	if err == nil {
+		err = c.Validate()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("設定ファイル %s を直してください\n%w", path, err)
 	}
 	return &c, nil
 }
@@ -109,62 +122,93 @@ func (c *Config) Validate() error {
 
 	loc, err := time.LoadLocation(c.Site.Timezone)
 	if err != nil {
-		fail("site.timezone が正しくありません: %q", c.Site.Timezone)
+		fail("IRTA_TIMEZONE が正しくありません: %q", c.Site.Timezone)
 	}
 	c.Site.Location = loc
 
 	c.Site.BaseURL = strings.TrimRight(c.Site.BaseURL, "/")
 	if u, err := url.Parse(c.Site.BaseURL); err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		fail("site.base_url には https://irta.example.com のようなURLが必要です")
+		fail("IRTA_BASE_URL には https://irta.example.com のようなURLが必要です")
 	} else if u.Path != "" || u.RawQuery != "" || u.User != nil {
-		fail("site.base_url にはホスト名までを書いてください（パスは使えません）")
+		fail("IRTA_BASE_URL にはホスト名までを書いてください（パスは使えません）")
 	} else if u.Scheme == "http" && !isLoopbackHost(u.Hostname()) {
-		fail("site.base_url は https にしてください（http が使えるのは localhost だけです）")
+		fail("IRTA_BASE_URL は https にしてください（http が使えるのは localhost だけです）")
 	}
 
 	if host, _, err := net.SplitHostPort(c.Server.Listen); err != nil || !isLoopbackHost(host) {
-		fail("server.listen には 127.0.0.1:8090 のようなループバックのアドレスを指定してください")
+		fail("IRTA_LISTEN には 127.0.0.1:8090 のようなループバックのアドレスを指定してください")
 	}
 
 	if !filepath.IsAbs(c.Storage.DataDir) {
-		fail("storage.data_dir には絶対パスを指定してください")
+		fail("IRTA_DATA_DIR には絶対パスを指定してください")
 	}
 	if c.Storage.MaxUploadMB < 1 || c.Storage.MaxUploadMB > 2048 {
-		fail("storage.max_upload_mb は 1〜2048 にしてください")
+		fail("IRTA_MAX_UPLOAD_MB は 1〜2048 にしてください")
 	}
 	if c.Storage.MaxConcurrentUploads < 1 || c.Storage.MaxConcurrentUploads > 16 {
-		fail("storage.max_concurrent_uploads は 1〜16 にしてください")
+		fail("IRTA_MAX_CONCURRENT_UPLOADS は 1〜16 にしてください")
 	}
 	if c.Storage.MinFreeMB < 0 {
-		fail("storage.min_free_mb は 0 以上にしてください")
+		fail("IRTA_MIN_FREE_MB は 0 以上にしてください")
 	}
 	if c.Auth.SessionIdleHours < 1 || c.Auth.SessionMaxHours < c.Auth.SessionIdleHours {
-		fail("auth.session_idle_hours は1以上、session_max_hours はそれ以上にしてください")
+		fail("IRTA_SESSION_IDLE_HOURS は1以上、IRTA_SESSION_MAX_HOURS はそれ以上にしてください")
 	}
 
 	wm := &c.Auth.Webmail
 	if wm.Enabled {
 		wm.URL = strings.TrimRight(wm.URL, "/")
 		if u, err := url.Parse(wm.URL); err != nil || u.Host == "" || (u.Scheme != "https" && !isLoopbackHost(u.Hostname())) {
-			fail("auth.webmail.url には https のURLが必要です")
+			fail("IRTA_WEBMAIL_URL には https のURLが必要です")
 		}
 		if len(wm.Secret) < 32 {
-			fail("共有メールでのログインには環境変数 IRTA_SSO_SECRET に32文字以上の鍵が必要です")
+			fail("共有メールでのログインには IRTA_SSO_SECRET に32文字以上の鍵が必要です")
 		}
 	}
 	if !c.Auth.LocalLogin && !wm.Enabled {
-		fail("ログイン方法がありません: auth.local_login か auth.webmail.enabled を有効にしてください")
+		fail("ログイン方法がありません: IRTA_LOCAL_LOGIN を true にするか、IRTA_WEBMAIL_URL を書いてください")
 	}
 
 	if c.Notify.Mattermost.Enabled {
 		if u, err := url.Parse(c.Notify.Mattermost.WebhookURL); err != nil || u.Host == "" || (u.Scheme != "https" && !isLoopbackHost(u.Hostname())) {
-			fail("Mattermost通知には環境変数 IRTA_MATTERMOST_WEBHOOK_URL に https のURLが必要です")
+			fail("IRTA_MATTERMOST_WEBHOOK_URL には https のURLが必要です")
 		}
 		if t := c.Notify.Mattermost.TimeoutSeconds; t < 1 || t > 30 {
-			fail("notify.mattermost.timeout_seconds は 1〜30 にしてください")
+			fail("IRTA_MATTERMOST_TIMEOUT_SECONDS は 1〜30 にしてください")
 		}
 	}
+
+	if len(c.Server.AllowedNetworks) > 0 && !c.Server.TrustProxy {
+		fail("IRTA_ALLOWED_NETWORKS を使うには IRTA_TRUST_PROXY を true にしてください（接続元が分からず、全員を拒否します）")
+	}
+	if !filepath.IsAbs(c.Backup.Dir) {
+		fail("IRTA_BACKUP_DIR には絶対パスを指定してください")
+	}
+	if c.Backup.Keep < 1 {
+		fail("IRTA_BACKUP_KEEP は1以上にしてください")
+	}
+	if r := c.Backup.Remote; strings.HasPrefix(r, "-") || strings.ContainsAny(r, " \t") {
+		fail("IRTA_BACKUP_REMOTE は backup@nas.example.com:/srv/irta のように書いてください")
+	}
 	return errors.Join(errs...)
+}
+
+// Allows は、接続元のアドレスからの利用を許すかを返す。読み取れないアドレスは、制限があるときは拒否する。
+func (s *Server) Allows(ip string) bool {
+	if len(s.AllowedNetworks) == 0 {
+		return true
+	}
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return false
+	}
+	a = a.Unmap()
+	for _, p := range s.AllowedNetworks {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
 }
 
 // SecureCookies は https で公開しているかを返す。

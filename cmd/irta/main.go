@@ -45,11 +45,13 @@ const usage = `使い方: irta <コマンド> [オプション]
   verify        DBと文書ファイルの食い違いを調べる
   export        全書誌情報をJSON Linesで書き出す
   advance-id    採番を進める（復元の後、発行済みの番号を飛ばすとき）
+  check-config  設定ファイルを確かめ、有効になる内容を表示する
+  nginx-config  設定に合わせたnginxの設定を表示する
   healthcheck   起動中のサーバーの応答を確かめる
   seed          開発用の見本データを入れる（localhost の設定でだけ動く）
   version       バージョンを表示する
 
-共通のオプション: -config 設定ファイル（既定 /etc/irta/config.toml）
+共通のオプション: -config 設定ファイル（既定 /etc/irta/.env）
 `
 
 func main() {
@@ -62,6 +64,7 @@ func main() {
 	commands := map[string]func(context.Context, []string) error{
 		"serve": serve, "migrate": migrate, "user": user, "backup": backup, "restore": restore, "verify": verify,
 		"export": export, "advance-id": advanceID, "healthcheck": healthcheck, "seed": seed,
+		"check-config": checkConfig, "nginx-config": nginxConfig,
 		"version": func(context.Context, []string) error { fmt.Println("irta", version); return nil },
 		"help":    func(context.Context, []string) error { fmt.Print(usage); return nil },
 	}
@@ -80,7 +83,7 @@ func main() {
 
 func flags(name string) (*flag.FlagSet, *string) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
-	return fs, fs.String("config", envOr("IRTA_CONFIG", "/etc/irta/config.toml"), "設定ファイル")
+	return fs, fs.String("config", envOr("IRTA_CONFIG", "/etc/irta/.env"), "設定ファイル")
 }
 
 func envOr(key, def string) string {
@@ -350,20 +353,26 @@ func issuePassword(ctx context.Context, db *store.Store, u *store.User, action s
 
 func backup(ctx context.Context, args []string) error {
 	fs, cfgPath := flags("backup")
-	to := fs.String("to", "", "バックアップ先のディレクトリ（必須）")
-	keep := fs.Int("keep", 30, "残す世代数")
+	to := fs.String("to", "", "バックアップ先のディレクトリ（省略すると IRTA_BACKUP_DIR）")
+	keep := fs.Int("keep", 0, "残す世代数（省略すると IRTA_BACKUP_KEEP）")
 	full := fs.Bool("full", false, "以前のコピーも、今回ですべて読み直して確かめる（省略すると1週間で一巡）")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *to == "" || *keep < 1 {
-		return errors.New("-to にバックアップ先を、-keep に1以上を指定してください")
+	if *keep < 0 {
+		return errors.New("-keep には1以上を指定してください")
 	}
 	a, err := open(ctx, *cfgPath)
 	if err != nil {
 		return err
 	}
 	defer a.close()
+	if *to == "" {
+		*to = a.cfg.Backup.Dir
+	}
+	if *keep == 0 {
+		*keep = a.cfg.Backup.Keep
+	}
 	r, err := archive.Backup(ctx, a.lib.DB, a.lib.Files, *to, *keep, *full)
 	if err != nil {
 		return err
